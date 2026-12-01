@@ -77,7 +77,7 @@ class FeedbackAndCertificateTest extends TestCase
         ]);
 
         $this->studentA = User::create([
-            'mssv' => '2252'.str_pad((string) random_int(1000, 9999), 4, '0', STR_PAD_LEFT),
+            'mssv' => $this->generateUniqueMssv(),
             'email' => 'student_a_'.Str::random(6).'@gm.uit.edu.vn',
             'mat_khau' => Hash::make('StudentPass@123'),
             'ho_ten' => 'Nguyễn Văn An',
@@ -88,7 +88,7 @@ class FeedbackAndCertificateTest extends TestCase
         ]);
 
         $this->studentB = User::create([
-            'mssv' => '2252'.str_pad((string) random_int(1000, 9999), 4, '0', STR_PAD_LEFT),
+            'mssv' => $this->generateUniqueMssv(),
             'email' => 'student_b_'.Str::random(6).'@gm.uit.edu.vn',
             'mat_khau' => Hash::make('StudentPass@123'),
             'ho_ten' => 'Trần Thị Bình',
@@ -97,6 +97,18 @@ class FeedbackAndCertificateTest extends TestCase
             'hoat_dong' => true,
             'dong_y_nghi_dinh_13' => true,
         ]);
+    }
+
+    /**
+     * Generate an unused student identifier, including against seeded accounts.
+     */
+    protected function generateUniqueMssv(): string
+    {
+        do {
+            $mssv = '2252'.random_int(1000, 9999);
+        } while (User::where('mssv', $mssv)->exists());
+
+        return $mssv;
     }
 
     /**
