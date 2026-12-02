@@ -121,5 +121,30 @@ describe("API Client & TokenStore (frontend/src/api/client.ts)", () => {
     expect(res.data.recovered).toBe(true)
     expect(callCount).toBe(3) // 1st failed attempt (419) -> csrf-cookie fetch -> 2nd retry (200)
   })
+
+  it("keeps demo login and its CSRF initialization local even if a remote URL is configured", async () => {
+    const originalOrigin = apiConfig.origin
+    apiConfig.origin = "https://api.example.invalid"
+    vi.stubEnv("VITE_APP_MODE", "demo")
+    const fetchRequest = vi.fn().mockRejectedValue(new TypeError("unexpected fetch"))
+    vi.stubGlobal("fetch", fetchRequest)
+    try {
+      await expect(request("/sanctum/csrf-cookie")).resolves.toBeUndefined()
+      expect(document.cookie).toContain("XSRF-TOKEN=")
+      await expect(api.post("/auth/login", {
+        ten_dang_nhap: "admin@example.invalid",
+        mat_khau: "demo-fixture-only",
+      })).resolves.toMatchObject({
+        success: true,
+        data: { loai_tai_khoan: "Admin" },
+      })
+      expect(fetchRequest).not.toHaveBeenCalled()
+    } finally {
+      apiConfig.origin = originalOrigin
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+      document.cookie = "XSRF-TOKEN=; Max-Age=0; path=/"
+    }
+  })
 })
 

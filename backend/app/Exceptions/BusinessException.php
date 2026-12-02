@@ -2,6 +2,7 @@
 
 namespace App\Exceptions;
 
+use App\Support\ApiResponseSecurity;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Str;
@@ -23,7 +24,7 @@ class BusinessException extends HttpResponseException
 
         $traceId = null;
         try {
-            $traceId = request()?->header('X-Request-Id');
+            $traceId = ApiResponseSecurity::traceId(request());
         } catch (\Throwable) {
             $traceId = null;
         }

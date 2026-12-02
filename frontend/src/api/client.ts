@@ -1,11 +1,7 @@
-import { apiConfig, tokenStore, isApiMode } from "./config"
-import { ApiError, isApiError, type ApiErrorPayload } from "./errors"
-import { handleMockRequest } from "./mockAdapter"
+import { apiConfig, tokenStore } from "./config"
+import { ApiError, type ApiErrorPayload } from "./errors"
 
 type QueryValue = string | number | boolean | null | undefined
-
-/** Returns true when VITE_STRICT_API=true — disables mock fallback so real network errors surface */
-const isStrictApiMode = () => import.meta.env.VITE_STRICT_API === "true"
 
 export interface RequestOptions extends Omit<RequestInit, "body"> {
   query?: Record<string, QueryValue>
@@ -108,11 +104,9 @@ export async function request<T>(
   isRetry = false,
 ): Promise<T> {
   // In demo mode, route directly to the service-level mock adapter without leaking into UI
-  if (!isApiMode()) {
-    const mockResponse = await handleMockRequest<T>(path, options)
-    if (mockResponse !== undefined) {
-      return mockResponse
-    }
+  if (import.meta.env.VITE_APP_MODE === "demo") {
+    const { handleMockRequest } = await import("./mockAdapter")
+    return handleMockRequest<T>(path, options)
   }
 
   const controller = new AbortController()
@@ -235,27 +229,6 @@ export async function request<T>(
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
       throw new ApiError(503, { message: "Yêu cầu quá thời gian chờ." })
-    }
-    // Fallback to mock adapter if server/mock container is offline or unreachable
-    // Only fallback when NOT in strict API mode (VITE_STRICT_API=true disables mock fallback)
-    if (!isStrictApiMode() && error instanceof TypeError && error.message.toLowerCase().includes("fetch")) {
-      const mockResponse = await handleMockRequest<T>(path, options)
-      if (mockResponse !== undefined) {
-        return mockResponse
-      }
-    }
-    // For read-only GET requests that encounter 404 (endpoint not yet created in backend),
-    // gracefully fall back to contract mock data if available to prevent UI breakdown
-    if (
-      !isStrictApiMode() &&
-      method === "GET" &&
-      isApiError(error) &&
-      error.status === 404
-    ) {
-      const mockResponse = await handleMockRequest<T>(path, options)
-      if (mockResponse !== undefined) {
-        return mockResponse
-      }
     }
     throw error
   } finally {

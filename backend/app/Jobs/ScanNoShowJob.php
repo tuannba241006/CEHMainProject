@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Logging\ExceptionLogContext;
 use App\Mail\NoShowWarningMail;
 use App\Models\DangKy;
 use App\Models\SuKien;
@@ -131,7 +132,10 @@ class ScanNoShowJob implements ShouldQueue
                                     ticketUuid: $ticket->ma_ve_uuid
                                 ));
                             } catch (Throwable $mailEx) {
-                                Log::warning("Failed to queue NoShowWarningMail for ticket #{$ticket->ma_dang_ky}: ".$mailEx->getMessage());
+                                Log::warning('Failed to queue NoShowWarningMail', [
+                                    'ma_dang_ky' => $ticket->ma_dang_ky,
+                                    'exception' => ExceptionLogContext::from($mailEx),
+                                ]);
                             }
                         }
 
@@ -143,7 +147,10 @@ class ScanNoShowJob implements ShouldQueue
                         $results['tickets_marked']++;
                     }
                 } catch (Throwable $e) {
-                    Log::error("Failed to mark No-show for ticket #{$candidate->ma_dang_ky}: ".$e->getMessage());
+                    Log::error('Failed to mark No-show', [
+                        'ma_dang_ky' => $candidate->ma_dang_ky,
+                        'exception' => ExceptionLogContext::from($e),
+                    ]);
                 }
             }
 
@@ -162,7 +169,10 @@ class ScanNoShowJob implements ShouldQueue
                             'thoi_gian_cap_nhat' => now(),
                         ]);
                 } catch (Throwable $statEx) {
-                    Log::warning("Could not reconcile stats for event #{$event->ma_su_kien}: ".$statEx->getMessage());
+                    Log::warning('Could not reconcile event stats', [
+                        'ma_su_kien' => $event->ma_su_kien,
+                        'exception' => ExceptionLogContext::from($statEx),
+                    ]);
                 }
             }
         }
@@ -212,7 +222,10 @@ class ScanNoShowJob implements ShouldQueue
                     link: '/admin/events/'.$event->ma_su_kien
                 );
             } catch (Throwable $e) {
-                Log::warning("Could not send admin alert to user #{$adminId}: ".$e->getMessage());
+                Log::warning('Could not send admin alert', [
+                    'ma_tai_khoan' => $adminId,
+                    'exception' => ExceptionLogContext::from($e),
+                ]);
             }
         }
 

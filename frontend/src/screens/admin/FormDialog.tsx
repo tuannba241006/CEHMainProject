@@ -5,11 +5,13 @@ import { getApiErrorMessage } from "../../api/errors"
 export interface FieldSpec {
   name: string
   label: string
-  type?: "text" | "number" | "email" | "select" | "checkbox" | "datetime-local" | "date"
+  type?: "text" | "number" | "email" | "password" | "select" | "checkbox" | "datetime-local" | "date"
   options?: { value: string; label: string }[]
   required?: boolean
   min?: number
   max?: number
+  minLength?: number
+  maxLength?: number
 }
 
 type Values = Record<string, string | number | boolean | null | undefined>
@@ -47,6 +49,7 @@ export default function FormDialog({
     const next: Record<string, string> = {}
     fields.forEach((f) => {
       const v = values[f.name]
+      const length = typeof v === "string" ? Array.from(v).length : 0
       if (
         f.required &&
         (v === undefined || v === null || String(v).trim() === "")
@@ -54,6 +57,10 @@ export default function FormDialog({
         next[f.name] = "Trường bắt buộc"
       else if (f.type === "email" && v && !/^\S+@\S+\.\S+$/.test(String(v)))
         next[f.name] = "Email không hợp lệ"
+      else if (f.minLength !== undefined && length < f.minLength)
+        next[f.name] = `Phải nhập tối thiểu ${f.minLength} ký tự`
+      else if (f.maxLength !== undefined && length > f.maxLength)
+        next[f.name] = `Chỉ được nhập tối đa ${f.maxLength} ký tự`
       else if (f.type === "number" && f.min !== undefined && Number(v) < f.min)
         next[f.name] = `Giá trị tối thiểu là ${f.min}`
       else if (f.type === "number" && f.max !== undefined && Number(v) > f.max)
@@ -63,6 +70,13 @@ export default function FormDialog({
     if (Object.keys(next).length) return
     setBusy(true)
     setFormError("")
+    const passwordFields = fields.filter(({ type }) => type === "password")
+    if (passwordFields.length) {
+      setValues({
+        ...values,
+        ...Object.fromEntries(passwordFields.map(({ name }) => [name, ""])),
+      })
+    }
     try {
       await onSubmit(values)
       onClose()
@@ -115,6 +129,7 @@ export default function FormDialog({
               <input
                 className={inputCls}
                 type={f.type ?? "text"}
+                autoComplete={f.type === "password" ? "new-password" : undefined}
                 disabled={busy}
                 min={f.min}
                 max={f.max}

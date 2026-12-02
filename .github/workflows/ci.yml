@@ -39,6 +39,9 @@ jobs:
       - name: Run Vitest
         run: npm test
 
+      - name: Check API and demo bundle separation
+        run: npm run test:bundle
+
       - name: Build production frontend
         env:
           VITE_APP_MODE: api

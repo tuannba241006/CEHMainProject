@@ -43,7 +43,7 @@ const mockUser: User = {
 export async function handleMockRequest<T>(
   path: string,
   options: RequestOptions = {},
-): Promise<T | undefined> {
+): Promise<T> {
   const method = (options.method || "GET").toUpperCase()
   const cleanPath = path.split("?")[0]
   const body = options.body as Record<string, unknown> | undefined

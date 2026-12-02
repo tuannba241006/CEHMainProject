@@ -1,9 +1,10 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import type { Role } from "../App"
 import { useUser, type UserData } from "../context/UserContext"
 import { getApiErrorMessage } from "../api/errors"
 import { authService } from "../api/services/auth.service"
 import uitCampusImg from "../assets/uit-campus.jpg"
+import type { DemoAccount } from "./demoAccounts"
 
 interface Props {
   onLogin: (role: Role, email: string, user?: UserData) => void
@@ -13,91 +14,6 @@ interface Props {
 }
 
 type Portal = "student" | "organizer" | "officer"
-interface DemoAccount {
-  role: Role
-  roles?: Role[]
-  label: string
-  email: string
-  password: string
-  desc: string
-  initials: string
-}
-
-const SHOW_DEMO_ACCOUNTS = import.meta.env.VITE_SHOW_DEMO_LOGIN === "true"
-
-const ACCOUNTS: DemoAccount[] = [
-  // --- SINH VIÊN / CTV ---
-  {
-    role: "student",
-    label: "Sinh viên mẫu (22520001)",
-    email: "22520001@gm.uit.edu.vn",
-    password: "Student@123",
-    desc: "Tài khoản sinh viên UIT · Khám phá sự kiện, đăng ký vé, DRL",
-    initials: "SV",
-  },
-  {
-    role: "student",
-    label: "Sinh viên · CTV soát vé (22521999)",
-    email: "22521999@gm.uit.edu.vn",
-    password: "Checkin@123",
-    desc: "Tài khoản CTV có quyền soát vé và điểm danh qua QR Scanner",
-    initials: "CTV",
-  },
-
-  // --- BAN TỔ CHỨC ---
-  {
-    role: "organizer",
-    label: "CLB WebDev UIT (webdev@uit.edu.vn)",
-    email: "webdev@uit.edu.vn",
-    password: "Organizer@123",
-    desc: "Ban Chủ nhiệm CLB WebDev UIT · Quản lý sự kiện, vé, kiosk điểm danh",
-    initials: "WD",
-  },
-  {
-    role: "faculty_manager",
-    label: "Khoa Hệ thống Thông tin (httt@uit.edu.vn)",
-    email: "httt@uit.edu.vn",
-    password: "Organizer@123",
-    desc: "Ban Tổ chức cấp Khoa · Thẩm định bước 1 sự kiện CLB & tổ chức cấp Khoa",
-    initials: "HT",
-  },
-  {
-    role: "organizer",
-    label: "Cán bộ KTPM mới cấp (canbo.ktpm@uit.edu.vn)",
-    email: "canbo.ktpm@uit.edu.vn",
-    password: "TempPass123!",
-    desc: "Cán bộ Ban Tổ chức vừa cấp · Yêu cầu đổi mật khẩu lần đầu",
-    initials: "CB",
-  },
-
-  // --- QUẢN TRỊ VIÊN ---
-  {
-    role: "admin",
-    label: "Quản trị viên Hệ thống (admin@uit.edu.vn)",
-    email: "admin@uit.edu.vn",
-    password: "Admin@123",
-    desc: "Quản trị viên cấp Trường (P.CTSV / BGH) · Toàn quyền quản trị hệ thống",
-    initials: "AD",
-  },
-  {
-    role: "admin",
-    label: "Cán bộ P.CTSV (pctsv@uit.edu.vn)",
-    email: "pctsv@uit.edu.vn",
-    password: "Admin@123",
-    desc: "Cán bộ Phòng Công tác Sinh viên UIT · Phê duyệt sự kiện & ĐRL",
-    initials: "CT",
-  },
-]
-
-const portalAccounts = (portal: Portal) =>
-  ACCOUNTS.filter((account) =>
-    portal === "student"
-      ? account.role === "student"
-      : portal === "organizer"
-        ? account.role === "organizer" || account.role === "faculty_manager"
-        : account.role === "admin" || account.role === "student_affairs",
-  )
-
 export default function Login({
   onLogin,
   onVerify,
@@ -130,11 +46,24 @@ export default function Login({
     email: string
   } | null>(null)
 
-  function fill(account: DemoAccount) {
-    setEmail(account.email)
-    setPassword(account.password)
-    setError("")
-  }
+  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([])
+  useEffect(() => {
+    if (import.meta.env.VITE_APP_MODE === "demo" && import.meta.env.VITE_SHOW_DEMO_LOGIN === "true") {
+      let mounted = true
+      void import("./demoAccounts").then(({ demoAccounts }) => {
+        if (mounted) setDemoAccounts(demoAccounts)
+      })
+      return () => { mounted = false }
+    }
+  }, [])
+
+  const portalAccounts = demoAccounts.filter((account) =>
+    portal === "student"
+      ? account.role === "student"
+      : portal === "organizer"
+        ? account.role === "organizer" || account.role === "faculty_manager"
+        : account.role === "admin" || account.role === "student_affairs",
+  )
 
   async function quickLogin(account: DemoAccount) {
     setEmail(account.email)
@@ -448,7 +377,7 @@ export default function Login({
               Xác thực chứng nhận công khai →
             </button>
           </div>
-          {SHOW_DEMO_ACCOUNTS && (
+          {portalAccounts.length > 0 && (
             <div className="mt-5">
               <div className="flex items-center gap-3 mb-3">
                 <span className="h-px bg-slate-200 flex-1" />
@@ -458,7 +387,7 @@ export default function Login({
                 <span className="h-px bg-slate-200 flex-1" />
               </div>
               <div className="space-y-2">
-                {portalAccounts(portal).map((account) => (
+                {portalAccounts.map((account) => (
                   <button
                     key={account.email}
                     type="button"

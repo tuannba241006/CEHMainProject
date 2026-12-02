@@ -78,6 +78,9 @@ class CreateInternalUserTest extends TestCase
                 ],
             ]);
 
+        $response->assertJsonMissingPath('data.mat_khau')
+            ->assertDontSee($userData['mat_khau']);
+
         // Verify DB state
         $newUser = User::where('email', 'doanthanhnien@uit.edu.vn')->first();
         $this->assertNotNull($newUser);

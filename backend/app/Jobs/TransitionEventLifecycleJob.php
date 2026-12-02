@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Logging\ExceptionLogContext;
 use App\Models\DatPhong;
 use App\Models\NhatKyKiemDuyet;
 use App\Models\SuKien;
@@ -149,7 +150,10 @@ class TransitionEventLifecycleJob implements ShouldQueue
                                 link: '/events/'.$event->ma_su_kien
                             );
                         } catch (Throwable $notifError) {
-                            Log::warning("Could not send auto-reject notification to user #{$userId}: ".$notifError->getMessage());
+                            Log::warning('Could not send auto-reject notification', [
+                                'ma_tai_khoan' => $userId,
+                                'exception' => ExceptionLogContext::from($notifError),
+                            ]);
                         }
                     }
 
@@ -158,7 +162,10 @@ class TransitionEventLifecycleJob implements ShouldQueue
 
                 $rejectedCount += (int) $didReject;
             } catch (Throwable $e) {
-                Log::error("Failed to auto-reject expired event #{$candidate->ma_su_kien}: ".$e->getMessage());
+                Log::error('Failed to auto-reject expired event', [
+                    'ma_su_kien' => $candidate->ma_su_kien,
+                    'exception' => ExceptionLogContext::from($e),
+                ]);
             }
         }
 
@@ -220,7 +227,10 @@ class TransitionEventLifecycleJob implements ShouldQueue
 
                 $count += (int) $didTransition;
             } catch (Throwable $e) {
-                Log::error("Failed to publish approved event #{$candidate->ma_su_kien}: ".$e->getMessage());
+                Log::error('Failed to publish approved event', [
+                    'ma_su_kien' => $candidate->ma_su_kien,
+                    'exception' => ExceptionLogContext::from($e),
+                ]);
             }
         }
 
@@ -276,7 +286,10 @@ class TransitionEventLifecycleJob implements ShouldQueue
 
                 $count += (int) $didTransition;
             } catch (Throwable $e) {
-                Log::error("Failed to transition event #{$candidate->ma_su_kien} to HAPPENING: ".$e->getMessage());
+                Log::error('Failed to transition event to HAPPENING', [
+                    'ma_su_kien' => $candidate->ma_su_kien,
+                    'exception' => ExceptionLogContext::from($e),
+                ]);
             }
         }
 
@@ -327,7 +340,10 @@ class TransitionEventLifecycleJob implements ShouldQueue
 
                 $count += (int) $didTransition;
             } catch (Throwable $e) {
-                Log::error("Failed to complete happening event #{$candidate->ma_su_kien}: ".$e->getMessage());
+                Log::error('Failed to complete happening event', [
+                    'ma_su_kien' => $candidate->ma_su_kien,
+                    'exception' => ExceptionLogContext::from($e),
+                ]);
             }
         }
 

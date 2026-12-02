@@ -7298,7 +7298,7 @@ components:
       description: Token phiên trình chiếu hội trường độc lập được cấp từ bảng `phien_kiosk` (`UC-OPS-01`).
   headers:
     XRequestId:
-      description: Mã định danh truy vết request duy nhất (UUID) phục vụ đối soát nhật ký lỗi giữa FE và BE.
+      description: UUID do máy chủ tạo để đối chiếu response với nhật ký. Nếu JSON lỗi có trace_id, giá trị trùng với header này.
       schema:
         type: string
         format: uuid
