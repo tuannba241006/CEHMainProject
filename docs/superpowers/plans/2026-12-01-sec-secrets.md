@@ -20,36 +20,37 @@ Early HTTP responses and exception reporting must preserve correlation. Monolog 
 
 ### 1. Trace IDs and safe HTTP responses
 
-- [ ] Write and run RED tests in RequestTraceabilityTest and SafeErrorHandlingTest for UUID consistency, existing statuses and headers, preflight and Sanctum, SQL, direct 5xx and production debug.
-- [ ] Add AssignRequestId global middleware and response finalization. Have BusinessException read the request attribute. Preserve custom validation/render callbacks, add safe fallback in bootstrap/app.php and expose X-Request-Id in CORS.
-- [ ] Run the new feature tests, followed by the existing Security, auth and step-up tests.
+- [x] Write and run RED tests in RequestTraceabilityTest and SafeErrorHandlingTest for UUID consistency, existing statuses and headers, preflight and Sanctum, SQL, direct 5xx and production debug.
+- [x] Add AssignRequestId global middleware and response finalization. Have BusinessException read the request attribute. Preserve custom validation/render callbacks, add safe fallback in bootstrap/app.php and expose X-Request-Id in CORS.
+- [x] Run the new feature tests, followed by the existing Security, auth and step-up tests.
 
 ### 2. Sensitive data redaction
 
-- [ ] Write and run RED tests in SensitiveDataRedactionTest for formatted output through single, stack and direct channels. Assert security keys, bearer, cookies, query tokens, SQL, exceptions, interpolation, multiline context and nested-depth behavior.
-- [ ] Add processor, tap and config integration before placeholder replacement. Replace raw exception messages at producer sites with controlled throwable metadata. Cover Laravel emergency fallback separately.
-- [ ] Run formatter-level tests and feature test for default exception reporting.
+- [x] Write and run RED tests in SensitiveDataRedactionTest for formatted output through single, stack and direct channels. Assert security keys, bearer, cookies, query tokens, SQL, exceptions, interpolation, multiline context and nested-depth behavior.
+- [x] Add processor, tap and config integration before placeholder replacement. Replace raw exception messages at producer sites with controlled throwable metadata. Cover Laravel emergency fallback separately.
+- [x] Run formatter-level tests and feature test for default exception reporting.
 
 ### 3. Security audit logging
 
-- [ ] Write and run RED tests for successful and rejected login, lockout, denied access, step-up, reset commit/rollback and audit sink failure.
-- [ ] Add SecurityAuditLog and a daily structured channel. Record allowlisted events in AuthController, StepUpAuthController, authorization handling and AdminUserController at completion points. Reuse the trace ID.
-- [ ] Run focused security, password lifecycle and authorization regression tests.
+- [x] Write and run RED tests for successful and rejected login, lockout, denied access, step-up, reset commit/rollback and audit sink failure.
+- [x] Add SecurityAuditLog and a daily structured channel. Record allowlisted events in AuthController, StepUpAuthController, authorization handling and AdminUserController at completion points. Reuse the trace ID.
+- [x] Run focused security, password lifecycle and authorization regression tests.
 
 ### 4. Server secrets and PR scan
 
-- [ ] Write and run RED tests for missing/invalid HMAC key and byte-for-byte compatible signatures. Verify dotenv ignore patterns, explicit sample exceptions and scanner behavior with synthetic and placeholder inputs.
-- [ ] Validate config keys without fallback. Configure pinned PR scanner and document each of the 10 history findings individually. Leave Botkeep workflows untouched.
-- [ ] Run HMAC, feedback/certificate, kiosk and detection checks.
+- [x] Write and run RED tests for missing/invalid HMAC key and byte-for-byte compatible signatures. Verify dotenv ignore patterns, explicit sample exceptions and scanner behavior with synthetic and placeholder inputs.
+- [x] Validate config keys without fallback. Configure pinned PR scanner and document each of the 10 history findings individually. Leave Botkeep workflows untouched.
+- [x] Run HMAC, feedback/certificate, kiosk and detection checks.
 
 ### 5. Frontend API/demo separation
 
-- [ ] Write and run RED build assertions and Admin workflow tests. Server regression verifies the supplied password and forced first-login change.
-- [ ] Exclude demo modules in API build and keep explicitly configured demo build. Remove the Admin hardcoded password and require user input when creating, with safe form state.
-- [ ] Run both builds in temporary output paths, scan every API artifact and run all frontend checks.
+- [x] Write and run RED build assertions and Admin workflow tests. Server regression verifies the supplied password and forced first-login change.
+- [x] Exclude demo modules in API build and keep explicitly configured demo build. Remove the Admin hardcoded password and require user input when creating, with safe form state.
+- [x] Run both builds in temporary output paths, scan every API artifact and run all frontend checks.
 
 ### 6. Review, evidence and GitHub
 
-- [ ] Review full diff independently and verify fixes. Run Composer, Pint, full backend and frontend, Git checks, API artifact scan and Gitleaks.
-- [ ] Create both requested reports with source lines, security matrix, five diagrams, sample evidence, findings, rollout and contribution table.
-- [ ] Stage explicit paths, commit and push the named branch, then create a PR into main when the required checks and access permit it.
+- [x] Review full diff independently and verify fixes. Run Composer, Pint, full backend and frontend, Git checks, API artifact scan and Gitleaks.
+- [x] Create both requested reports with source lines, security matrix, five diagrams, sample evidence, findings, rollout and contribution table.
+- [x] Review the staged paths and record source and evidence in local commits.
+- [ ] Push the named branch and open a PR into main when remote credentials and access permit it.
