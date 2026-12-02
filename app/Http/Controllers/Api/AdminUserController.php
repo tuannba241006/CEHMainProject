@@ -9,6 +9,8 @@ use App\Http\Resources\UserResource;
 use App\Models\DangKy;
 use App\Models\User;
 use App\Services\AuditLogService;
+use App\Services\SecurityAuditLog;
+use App\Support\SecurityEvent;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -20,7 +22,8 @@ class AdminUserController extends Controller
     use ApiResponseTrait;
 
     public function __construct(
-        protected AuditLogService $auditLogService
+        protected AuditLogService $auditLogService,
+        private readonly SecurityAuditLog $securityAudit
     ) {}
 
     /**
@@ -116,7 +119,7 @@ class AdminUserController extends Controller
 
         return $this->successResponse(
             new UserResource($user),
-            'Tạo tài khoản nội bộ thành công. Mật khẩu tạm đã được khởi tạo và gửi tới email.',
+            'Tạo tài khoản nội bộ thành công. Tài khoản phải đổi mật khẩu ở lần đăng nhập đầu tiên.',
             201
         );
     }
@@ -141,10 +144,11 @@ class AdminUserController extends Controller
         $user->hoat_dong = ! $isLocking;
         $user->save();
 
+        $revoked = 0;
         if ($isLocking) {
             // Revoke active sessions / personal access tokens (UC-ADM-01.AC.1)
-            DB::table('sessions')->where('user_id', $user->ma_tai_khoan)->delete();
-            DB::table('personal_access_tokens')->where('tokenable_id', $user->ma_tai_khoan)->delete();
+            $revoked = DB::table('sessions')->where('user_id', $user->ma_tai_khoan)->delete();
+            $revoked += DB::table('personal_access_tokens')->where('tokenable_id', $user->ma_tai_khoan)->delete();
         }
 
         $this->auditLogService->logAudit(
@@ -157,6 +161,10 @@ class AdminUserController extends Controller
             reason: $reason,
             actorUserId: $request->user()->ma_tai_khoan
         );
+
+        if ($revoked > 0) {
+            $this->securityAudit->afterSuccessfulResponse(SecurityEvent::SessionRevoked, $request->user()->getAuthIdentifier());
+        }
 
         return $this->successResponse(
             new UserResource($user),

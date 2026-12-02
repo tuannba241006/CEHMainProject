@@ -2,6 +2,9 @@
 
 namespace App\Services;
 
+use Illuminate\Encryption\Encrypter;
+use RuntimeException;
+
 class CryptoService
 {
     /**
@@ -9,12 +12,14 @@ class CryptoService
      */
     protected function getSecretKey(): string
     {
-        $key = (string) config('app.key');
-        if (str_starts_with($key, 'base64:')) {
-            $decoded = base64_decode(substr($key, 7), true);
-            if ($decoded !== false) {
-                return $decoded;
-            }
+        $key = config('app.key');
+
+        if (is_string($key) && str_starts_with($key, 'base64:')) {
+            $key = base64_decode(substr($key, 7), true);
+        }
+
+        if (! is_string($key) || trim($key) === '' || ! Encrypter::supported($key, (string) config('app.cipher'))) {
+            throw new RuntimeException('Application signing key is missing or invalid.');
         }
 
         return $key;

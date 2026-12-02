@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\BusinessException;
+use App\Logging\ExceptionLogContext;
 use App\Mail\TicketBookedMailable;
 use App\Mail\WaitlistOfferMailable;
 use App\Models\DangKy;
@@ -457,7 +458,7 @@ class WaitlistService
                         Log::warning('Failed to queue waitlist claimed ticket email', [
                             'ma_dang_ky' => $ticket->ma_dang_ky,
                             'ma_tai_khoan' => $student->ma_tai_khoan,
-                            'error' => $e->getMessage(),
+                            'exception' => ExceptionLogContext::from($e),
                         ]);
                     }
                 });
@@ -641,7 +642,7 @@ class WaitlistService
                     Log::warning('Failed to queue waitlist offer email', [
                         'waitlist_id' => $entry->id,
                         'ma_tai_khoan' => $student->ma_tai_khoan,
-                        'error' => $e->getMessage(),
+                        'exception' => ExceptionLogContext::from($e),
                     ]);
                 }
             });
