@@ -5,6 +5,7 @@ use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('inspire', function () {
@@ -55,6 +56,43 @@ Schedule::command('ceh:reconcile-waitlists')
 Schedule::job(new ExpireSoftHoldJob)
     ->everyFifteenMinutes()
     ->withoutOverlapping();
+
+// Dự phòng xử lý hàng đợi email nếu chưa bật QUEUE_CONNECTION=sync trên PaaS
+Schedule::command('queue:work --stop-when-empty --max-time=20 --tries=3')
+    ->everyMinute()
+    ->withoutOverlapping()
+    ->when(fn () => config('queue.default') !== 'sync');
+
+Artisan::command('ceh:test-mail {to}', function (string $to) {
+    $mailer = (string) config('mail.default');
+    $fromAddress = (string) config('mail.from.address');
+    $queueConnection = (string) config('queue.default');
+
+    $this->info("Đang gửi email kiểm thử tới: {$to}");
+    $this->line("Mailer: {$mailer} | From: {$fromAddress} | Queue: {$queueConnection}");
+
+    try {
+        Mail::raw(
+            sprintf(
+                "Xin chào,\n\nĐây là email kiểm thử hệ thống Campus Event Hub (CEH UIT) gửi qua mailer [%s] lúc %s.\nNếu bạn nhận được email này, cấu hình gửi mail thật đã hoạt động thành công.",
+                $mailer,
+                now('Asia/Ho_Chi_Minh')->format('H:i:s d/m/Y')
+            ),
+            static function ($message) use ($to): void {
+                $message->to($to)
+                    ->subject('[Campus Event Hub] Kiểm thử cấu hình gửi email thật (Brevo)');
+            }
+        );
+
+        $this->info('Đã gửi email kiểm thử thành công! Vui lòng kiểm tra hộp thư đến (hoặc thư mục Spam).');
+
+        return 0;
+    } catch (Throwable $exception) {
+        $this->error('Gửi email thất bại: '.$exception->getMessage());
+
+        return 1;
+    }
+})->purpose('Gửi email kiểm thử qua cấu hình mailer hiện tại (Brevo API / SMTP)');
 
 Artisan::command('ceh:set-password {email}', function (string $email) {
     $account = DB::table('tai_khoan')->where('email', $email)->first();

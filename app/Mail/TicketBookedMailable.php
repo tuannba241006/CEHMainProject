@@ -73,8 +73,8 @@ class TicketBookedMailable extends Mailable implements ShouldQueue
         );
         $this->cancelDeadline = $start ? $start->copy()->subHours(4)->format('H:i d/m/Y') : 'Trước 4 giờ';
 
-        $frontendUrl = rtrim((string) env('FRONTEND_URL', 'http://localhost:5173'), '/');
-        $this->ticketsUrl = "{$frontendUrl}/student/tickets";
+        $frontendUrl = rtrim((string) config('app.frontend_url', 'http://localhost:5173'), '/');
+        $this->ticketsUrl = "{$frontendUrl}/#/student/tickets";
     }
 
     public function envelope(): Envelope

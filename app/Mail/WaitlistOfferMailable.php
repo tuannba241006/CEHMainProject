@@ -50,8 +50,8 @@ class WaitlistOfferMailable extends Mailable implements ShouldQueue
         $this->offerDeadline = $deadline->copy()->setTimezone('Asia/Ho_Chi_Minh')->format('H:i d/m/Y');
         $this->minutesRemaining = max(1, $minutesRemaining);
 
-        $frontendUrl = rtrim((string) env('FRONTEND_URL', 'http://localhost:5173'), '/');
-        $this->waitlistUrl = "{$frontendUrl}/student/tickets";
+        $frontendUrl = rtrim((string) config('app.frontend_url', 'http://localhost:5173'), '/');
+        $this->waitlistUrl = "{$frontendUrl}/#/student/tickets";
     }
 
     public function envelope(): Envelope
