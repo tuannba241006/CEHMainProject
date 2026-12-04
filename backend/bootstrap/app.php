@@ -1,10 +1,12 @@
 <?php
 
+use App\Http\Middleware\AssignRequestId;
 use App\Http\Middleware\EnsurePasswordChanged;
 use App\Http\Middleware\EnsureSingleActiveSession;
 use App\Http\Middleware\EnsureUserRole;
 use App\Http\Middleware\RequireRecentAuthentication;
 use App\Http\Middleware\VerifyApiSessionCsrf;
+use App\Support\ApiResponseSecurity;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
@@ -13,11 +15,14 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 return Application::configure(basePath: dirname(__DIR__))
@@ -28,6 +33,8 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->prepend(AssignRequestId::class);
+
         // API browser sessions have their own CSRF middleware below.
         // Do not register a blanket api/* CSRF exemption.
 
@@ -47,11 +54,11 @@ return Application::configure(basePath: dirname(__DIR__))
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(
-            fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
+            fn (Request $request) => ApiResponseSecurity::applies($request) || $request->expectsJson(),
         );
 
         $exceptions->render(function (ValidationException $e, Request $request) {
-            if ($request->is('api/*') || $request->expectsJson()) {
+            if (ApiResponseSecurity::applies($request) || $request->expectsJson()) {
                 return response()->json([
                     'success' => false,
                     'error' => 'VALIDATION_FAILED',
@@ -63,7 +70,7 @@ return Application::configure(basePath: dirname(__DIR__))
         });
 
         $exceptions->render(function (AuthenticationException $e, Request $request) {
-            if ($request->is('api/*') || $request->expectsJson()) {
+            if (ApiResponseSecurity::applies($request) || $request->expectsJson()) {
                 return response()->json([
                     'success' => false,
                     'error' => 'UNAUTHENTICATED',
@@ -73,17 +80,17 @@ return Application::configure(basePath: dirname(__DIR__))
         });
 
         $exceptions->render(function (AuthorizationException|AccessDeniedHttpException $e, Request $request) {
-            if ($request->is('api/*') || $request->expectsJson()) {
+            if (ApiResponseSecurity::applies($request) || $request->expectsJson()) {
                 return response()->json([
                     'success' => false,
                     'error' => 'FORBIDDEN',
-                    'message' => $e->getMessage() ?: 'Bạn không có quyền thực hiện thao tác này.',
-                ], 403);
+                    'message' => 'Bạn không có quyền thực hiện thao tác này.',
+                ], 403, $e instanceof HttpExceptionInterface ? $e->getHeaders() : []);
             }
         });
 
         $exceptions->render(function (ModelNotFoundException $e, Request $request) {
-            if ($request->is('api/*') || $request->expectsJson()) {
+            if (ApiResponseSecurity::applies($request) || $request->expectsJson()) {
                 return response()->json([
                     'success' => false,
                     'error' => 'RESOURCE_NOT_FOUND',
@@ -93,7 +100,7 @@ return Application::configure(basePath: dirname(__DIR__))
         });
 
         $exceptions->render(function (NotFoundHttpException $e, Request $request) {
-            if ($request->is('api/*') || $request->expectsJson()) {
+            if (ApiResponseSecurity::applies($request) || $request->expectsJson()) {
                 if ($e->getPrevious() instanceof ModelNotFoundException) {
                     return response()->json([
                         'success' => false,
@@ -111,7 +118,7 @@ return Application::configure(basePath: dirname(__DIR__))
         });
 
         $exceptions->render(function (ThrottleRequestsException $e, Request $request) {
-            if ($request->is('api/*') || $request->expectsJson()) {
+            if (ApiResponseSecurity::applies($request) || $request->expectsJson()) {
                 $retryAfter = $e->getHeaders()['Retry-After'] ?? 60;
 
                 return response()->json([
@@ -121,4 +128,29 @@ return Application::configure(basePath: dirname(__DIR__))
                 ], 429, $e->getHeaders());
             }
         });
+        $exceptions->render(function (Throwable $exception, Request $request) {
+            if (! ApiResponseSecurity::applies($request) || $exception instanceof HttpResponseException) {
+                return null;
+            }
+
+            $status = $exception instanceof HttpExceptionInterface ? $exception->getStatusCode() : 500;
+            $headers = $exception instanceof HttpExceptionInterface ? $exception->getHeaders() : [];
+            if ($status >= 500) {
+                if (! ApiResponseSecurity::showDebugDetails()) {
+                    return response()->json([], $status, $headers);
+                }
+
+                return null;
+            }
+
+            [$code, $message] = match ($status) {
+                419 => ['CSRF_TOKEN_MISMATCH', 'Phiên làm việc đã hết hạn. Vui lòng thử lại.'],
+                default => ['HTTP_'.$status, Response::$statusTexts[$status] ?? 'Yêu cầu không thể được xử lý.'],
+            };
+
+            return response()->json(['success' => false, 'error' => $code, 'message' => $message], $status, $headers);
+        });
+
+        // The global middleware covers normal responses. This also covers errors raised outside it.
+        $exceptions->respond(fn (Response $response, Throwable $exception, Request $request) => ApiResponseSecurity::finalize($request, $response));
     })->create();

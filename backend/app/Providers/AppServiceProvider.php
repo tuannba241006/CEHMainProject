@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Logging\RedactingLogManager;
 use App\Mail\Transports\BrevoApiTransport;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\ServiceProvider;
@@ -13,7 +14,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->singleton('log', fn ($app) => new RedactingLogManager($app));
     }
 
     /**

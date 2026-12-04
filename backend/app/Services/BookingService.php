@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\BusinessException;
+use App\Logging\ExceptionLogContext;
 use App\Mail\TicketBookedMailable;
 use App\Models\DangKy;
 use App\Models\HangDoiWaitlist;
@@ -147,7 +148,7 @@ class BookingService
                         Log::warning('Failed to queue ticket confirmation email', [
                             'ma_dang_ky' => $ticket->ma_dang_ky,
                             'ma_tai_khoan' => $user->ma_tai_khoan,
-                            'error' => $e->getMessage(),
+                            'exception' => ExceptionLogContext::from($e),
                         ]);
                     }
                 });

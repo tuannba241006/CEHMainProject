@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Logging\ExceptionLogContext;
 use App\Mail\UpcomingEventReminderMail;
 use App\Models\DangKy;
 use App\Models\SuKien;
@@ -107,7 +108,10 @@ class SendUpcomingEventReminderJob implements ShouldQueue
                     link: '/tickets/'.$ticket->ma_dang_ky
                 );
             } catch (Throwable $notifEx) {
-                Log::warning("Could not create in-app reminder notification for user #{$ticket->ma_tai_khoan}: ".$notifEx->getMessage());
+                Log::warning('Could not create in-app reminder notification', [
+                    'ma_tai_khoan' => $ticket->ma_tai_khoan,
+                    'exception' => ExceptionLogContext::from($notifEx),
+                ]);
             }
 
             // 6. Queue Email Reminder
@@ -124,7 +128,10 @@ class SendUpcomingEventReminderJob implements ShouldQueue
                         cancelDeadline: $deadlineFormatted
                     ));
                 } catch (Throwable $mailEx) {
-                    Log::warning("Failed to queue reminder email for ticket #{$ticket->ma_dang_ky}: ".$mailEx->getMessage());
+                    Log::warning('Failed to queue reminder email', [
+                        'ma_dang_ky' => $ticket->ma_dang_ky,
+                        'exception' => ExceptionLogContext::from($mailEx),
+                    ]);
                 }
             }
 

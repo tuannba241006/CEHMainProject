@@ -1,9 +1,10 @@
 <?php
 
+use App\Logging\ConfigureSecurityLogging;
+use Monolog\Formatter\JsonFormatter;
 use Monolog\Handler\NullHandler;
 use Monolog\Handler\StreamHandler;
 use Monolog\Handler\SyslogUdpHandler;
-use Monolog\Processor\PsrLogMessageProcessor;
 
 return [
 
@@ -56,13 +57,14 @@ return [
             'driver' => 'stack',
             'channels' => explode(',', (string) env('LOG_STACK', 'single')),
             'ignore_exceptions' => false,
+            'tap' => [ConfigureSecurityLogging::class],
         ],
 
         'single' => [
             'driver' => 'single',
             'path' => storage_path('logs/laravel.log'),
             'level' => env('LOG_LEVEL', 'debug'),
-            'replace_placeholders' => true,
+            'tap' => [ConfigureSecurityLogging::class],
         ],
 
         'daily' => [
@@ -70,7 +72,7 @@ return [
             'path' => storage_path('logs/laravel.log'),
             'level' => env('LOG_LEVEL', 'debug'),
             'max_files' => env('LOG_DAILY_DAYS', 14),
-            'replace_placeholders' => true,
+            'tap' => [ConfigureSecurityLogging::class],
         ],
 
         'monthly' => [
@@ -78,7 +80,7 @@ return [
             'path' => storage_path('logs/laravel.log'),
             'level' => env('LOG_LEVEL', 'debug'),
             'max_files' => 3,
-            'replace_placeholders' => true,
+            'tap' => [ConfigureSecurityLogging::class],
         ],
 
         'slack' => [
@@ -87,7 +89,7 @@ return [
             'username' => env('LOG_SLACK_USERNAME', env('APP_NAME', 'Laravel')),
             'emoji' => env('LOG_SLACK_EMOJI', ':boom:'),
             'level' => env('LOG_LEVEL', 'critical'),
-            'replace_placeholders' => true,
+            'tap' => [ConfigureSecurityLogging::class],
         ],
 
         'papertrail' => [
@@ -99,7 +101,7 @@ return [
                 'port' => env('PAPERTRAIL_PORT'),
                 'connectionString' => 'tls://'.env('PAPERTRAIL_URL').':'.env('PAPERTRAIL_PORT'),
             ],
-            'processors' => [PsrLogMessageProcessor::class],
+            'tap' => [ConfigureSecurityLogging::class],
         ],
 
         'stderr' => [
@@ -110,20 +112,32 @@ return [
                 'stream' => 'php://stderr',
             ],
             'formatter' => env('LOG_STDERR_FORMATTER'),
-            'processors' => [PsrLogMessageProcessor::class],
+            'tap' => [ConfigureSecurityLogging::class],
         ],
 
         'syslog' => [
             'driver' => 'syslog',
             'level' => env('LOG_LEVEL', 'debug'),
             'facility' => env('LOG_SYSLOG_FACILITY', LOG_USER),
-            'replace_placeholders' => true,
+            'tap' => [ConfigureSecurityLogging::class],
         ],
 
         'errorlog' => [
             'driver' => 'errorlog',
             'level' => env('LOG_LEVEL', 'debug'),
-            'replace_placeholders' => true,
+            'tap' => [ConfigureSecurityLogging::class],
+        ],
+
+        'security' => [
+            'name' => 'ceh-security',
+            'driver' => 'daily',
+            'path' => storage_path('logs/security.log'),
+            'level' => 'info',
+            'max_files' => 14,
+            'permission' => 0640,
+            'locking' => true,
+            'formatter' => JsonFormatter::class,
+            'tap' => [ConfigureSecurityLogging::class],
         ],
 
         'null' => [

@@ -20,6 +20,8 @@ use App\Models\DonViToChuc;
 use App\Models\OtpQuenMatKhau;
 use App\Models\User;
 use App\Services\CryptoService;
+use App\Services\SecurityAuditLog;
+use App\Support\SecurityEvent;
 use App\Support\StepUpProof;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -36,7 +38,8 @@ class AuthController extends Controller
     use ApiResponseTrait;
 
     public function __construct(
-        protected CryptoService $cryptoService
+        protected CryptoService $cryptoService,
+        private readonly SecurityAuditLog $securityAudit
     ) {}
 
     /**
@@ -271,6 +274,7 @@ class AuthController extends Controller
 
         if (RateLimiter::tooManyAttempts($throttleKey, 5)) {
             $retryAfter = RateLimiter::availableIn($throttleKey);
+            $this->securityAudit->loginRateLimited($request, $throttleKey, $retryAfter);
 
             return $this->errorResponse(
                 'RATE_LIMIT_EXCEEDED',
@@ -290,6 +294,7 @@ class AuthController extends Controller
 
         if (! $user || ! $passwordValid) {
             RateLimiter::hit($throttleKey, 300);
+            $this->securityAudit->record($request, SecurityEvent::LoginFailed);
 
             return $this->errorResponse(
                 'INVALID_CREDENTIALS',
@@ -301,6 +306,8 @@ class AuthController extends Controller
 
         // Check account locked status
         if (! (bool) $user->hoat_dong) {
+            $this->securityAudit->record($request, SecurityEvent::LoginFailed);
+
             return $this->errorResponse(
                 'ACCOUNT_LOCKED',
                 'Tài khoản của bạn đã bị khóa bởi Quản trị viên.',
@@ -322,13 +329,18 @@ class AuthController extends Controller
             if ($user->isSinhVien()) {
                 $currentSessionId = $request->session()->getId();
                 if (! empty($currentSessionId)) {
-                    DB::table('sessions')
+                    $revoked = DB::table('sessions')
                         ->where('user_id', $user->ma_tai_khoan)
                         ->where('id', '!=', $currentSessionId)
                         ->delete();
+                    if ($revoked > 0) {
+                        $this->securityAudit->afterSuccessfulResponse(SecurityEvent::SessionRevoked, $user->getAuthIdentifier());
+                    }
                 }
             }
         }
+
+        $this->securityAudit->afterSuccessfulResponse(SecurityEvent::LoginSucceeded, $user->getAuthIdentifier());
 
         return $this->successResponse(
             new UserResource($user),
@@ -343,6 +355,7 @@ class AuthController extends Controller
      */
     public function logout(Request $request): JsonResponse
     {
+        $actorId = $request->user()?->getAuthIdentifier();
         Auth::guard('web')->logout();
 
         try {
@@ -367,6 +380,7 @@ class AuthController extends Controller
 
         Auth::forgetGuards();
         $request->setUserResolver(fn () => null);
+        $this->securityAudit->afterSuccessfulResponse(SecurityEvent::Logout, $actorId);
 
         return $this->successResponse(
             null,
@@ -439,6 +453,7 @@ class AuthController extends Controller
         $user->buoc_doi_mat_khau = false;
         $user->save();
         StepUpProof::forget($request);
+        $this->securityAudit->afterSuccessfulResponse(SecurityEvent::PasswordChanged, $user->getAuthIdentifier());
 
         return $this->successResponse(
             new UserResource($user),
@@ -596,34 +611,34 @@ class AuthController extends Controller
         }
 
         // PKG01_RESET_ATOMIC_V1: serialize token consumption by account and OTP.
-        $ok = DB::transaction(function () use ($user, $newPassword, $cachedData): bool {
+        $revokedSessions = DB::transaction(function () use ($user, $newPassword, $cachedData): ?int {
             $lockedUser = User::query()->whereKey($user->getAuthIdentifier())->lockForUpdate()->first();
             if (! $lockedUser) {
-                return false;
+                return null;
             }
             $otpRecord = OtpQuenMatKhau::query()
                 ->whereKey($cachedData['otp_id'])
                 ->where('ma_tai_khoan', $lockedUser->getAuthIdentifier())
                 ->lockForUpdate()->first();
             if (! $otpRecord || $otpRecord->da_su_dung) {
-                return false;
+                return null;
             }
             $user = $lockedUser;
             $user->mat_khau = Hash::make($newPassword, ['rounds' => 12]);
             $user->save();
 
             // Session-backed logins are revoked on password reset.
-            DB::table('sessions')->where('user_id', $user->getAuthIdentifier())->delete();
+            $revoked = DB::table('sessions')->where('user_id', $user->getAuthIdentifier())->delete();
 
             // Mark OTP as used
             OtpQuenMatKhau::where('ma_tai_khoan', $user->getAuthIdentifier())
                 ->where('da_su_dung', false)
                 ->update(['da_su_dung' => true]);
 
-            return true;
+            return $revoked;
         });
 
-        if (! $ok) {
+        if ($revokedSessions === null) {
             return $this->errorResponse(
                 'RESET_TOKEN_INVALID',
                 'Token đặt lại mật khẩu không hợp lệ hoặc đã được sử dụng.',
@@ -639,6 +654,11 @@ class AuthController extends Controller
             Auth::guard('web')->logout();
             $request->session()->invalidate();
             $request->session()->regenerateToken();
+        }
+
+        $this->securityAudit->afterSuccessfulResponse(SecurityEvent::PasswordReset);
+        if ($revokedSessions > 0) {
+            $this->securityAudit->afterSuccessfulResponse(SecurityEvent::SessionRevoked);
         }
 
         return $this->successResponse(

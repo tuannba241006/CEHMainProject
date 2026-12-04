@@ -11,6 +11,7 @@
     "lint:js": "eslint .",
     "lint:html": "html-validate \"**/*.html\"",
     "test": "vitest run",
+    "test:bundle": "node scripts/verify-production-build.mjs",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"
   },

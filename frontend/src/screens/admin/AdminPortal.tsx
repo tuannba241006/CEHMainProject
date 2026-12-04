@@ -93,7 +93,6 @@ interface AdminUser {
   loai_tai_khoan: "SinhVien" | "ToChuc" | "Admin"
   ma_don_vi: number | null
   bi_khoa: boolean
-  mat_khau?: string
 }
 
 const SEED_USERS: AdminUser[] = [
@@ -234,12 +233,6 @@ export default function AdminPortal({ section }: { section: Section }) {
           return { data: [] }
         }
       },
-      create: (i) =>
-        adminService.createInternalUser({
-          ...i,
-          ma_don_vi_to_chuc: i.ma_don_vi ? Number(i.ma_don_vi) : undefined,
-          mat_khau: i.mat_khau || "TempPass123!",
-        }),
       update: (id, i) =>
         adminService.updateUserStatus(Number(id), {
           hoat_dong: !i.bi_khoa,
@@ -1865,10 +1858,14 @@ export default function AdminPortal({ section }: { section: Section }) {
             [
               { name: "ho_ten", label: "Họ tên", required: true },
               { name: "email", label: "Email", type: "email", required: true },
-              {
+              ...(dialog.item ? [] : [{
                 name: "mat_khau",
-                label: "Mật khẩu tạm thời (Mặc định: TempPass123!)",
-              },
+                label: "Mật khẩu khởi tạo",
+                type: "password",
+                required: true,
+                minLength: 8,
+                maxLength: 72,
+              }] satisfies FieldSpec[]),
               {
                 name: "loai_tai_khoan",
                 label: "Loại tài khoản",
@@ -1894,34 +1891,47 @@ export default function AdminPortal({ section }: { section: Section }) {
                   email: dialog.item.email,
                   loai_tai_khoan: dialog.item.loai_tai_khoan,
                   ma_don_vi: dialog.item.ma_don_vi ?? "",
-                  mat_khau: "",
                 }
               : {
                   loai_tai_khoan: "ToChuc",
                   ma_don_vi: "",
-                  mat_khau: "TempPass123!",
                 }
           }
           onClose={() => setDialog(null)}
           onSubmit={async (v) => {
-            const pass = v.mat_khau ? String(v.mat_khau).trim() : "TempPass123!"
+            if (!dialog.item) {
+              const password = String(v.mat_khau)
+              await run(async () => {
+                try {
+                  await adminService.createInternalUser({
+                    ho_ten: String(v.ho_ten),
+                    email: String(v.email),
+                    loai_tai_khoan: v.loai_tai_khoan as AdminUser["loai_tai_khoan"],
+                    ma_don_vi_to_chuc: v.ma_don_vi ? Number(v.ma_don_vi) : undefined,
+                    mat_khau: password,
+                  })
+                } catch (error) {
+                  const message = getApiErrorMessage(error)
+                  throw new Error(message.split(password).join("[Đã ẩn]"))
+                }
+                await usersCol.reload()
+              }, "Đã tạo tài khoản thành công.")
+              return
+            }
+
             await run(
               () =>
                 usersCol.save(
                   {
-                    ...(dialog.item ?? { ma_nguoi_dung: 0, bi_khoa: false }),
+                    ...dialog.item,
                     ho_ten: String(v.ho_ten),
                     email: String(v.email),
-                    loai_tai_khoan:
-                      v.loai_tai_khoan as AdminUser["loai_tai_khoan"],
+                    loai_tai_khoan: v.loai_tai_khoan as AdminUser["loai_tai_khoan"],
                     ma_don_vi: v.ma_don_vi ? Number(v.ma_don_vi) : null,
-                    mat_khau: pass,
                   },
-                  !dialog.item,
+                  false,
                 ),
-              dialog.item
-                ? "Đã cập nhật tài khoản."
-                : `Đã tạo tài khoản thành công với mật khẩu tạm: ${pass}`,
+              "Đã cập nhật tài khoản.",
             )
           }}
         />
