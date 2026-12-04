@@ -132,7 +132,7 @@
 
             <div style="text-align: center; margin: 24px 0;">
                 <p style="font-size: 14px; color: #64748b; margin-bottom: 12px;">Xuất trình vé hoặc quét mã QR tại bàn đón tiếp khi đến hội trường:</p>
-                <a href="{{ config('app.url') }}/tickets/{{ $ticketId }}" class="action-button">Xem Vé & QR Code Của Bạn</a>
+                <a href="{{ rtrim((string) config('app.frontend_url', 'http://localhost:5173'), '/') }}/#/student/tickets" class="action-button">Xem Vé & QR Code Của Bạn</a>
             </div>
         </div>
         <div class="footer">
