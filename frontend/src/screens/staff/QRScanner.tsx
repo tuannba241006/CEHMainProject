@@ -50,6 +50,7 @@ export default function QRScanner({
   const [assignedEvents, setAssignedEvents] = useState<
     { id: string; title: string; ma_su_kien?: number }[]
   >([])
+  const [eventsLoading, setEventsLoading] = useState(true)
   const [eventLoadError, setEventLoadError] = useState("")
   const [cameraActive, setCameraActive] = useState(false)
   const [cameraError, setCameraError] = useState("")
@@ -68,6 +69,7 @@ export default function QRScanner({
 
   useEffect(() => {
     let active = true
+    setEventsLoading(true)
     attendanceService
       .myStaffEvents()
       .then(({ data }) => {
@@ -89,6 +91,9 @@ export default function QRScanner({
       })
       .catch((error: unknown) => {
         if (active) { setEventLoadError(getApiErrorMessage(error)); setAssignedEvents([]); setSelectedEventId("") }
+      })
+      .finally(() => {
+        if (active) setEventsLoading(false)
       })
     return () => {
       active = false
@@ -404,26 +409,56 @@ export default function QRScanner({
             <select
               value={selectedEventId}
               onChange={(e) => setSelectedEventId(e.target.value)}
-              className="w-full px-4 py-3 rounded-2xl text-sm font-medium outline-none"
+              disabled={eventsLoading || assignedEvents.length === 0}
+              className="w-full px-4 py-3 rounded-2xl text-sm font-medium outline-none disabled:opacity-60 disabled:cursor-not-allowed"
               style={{
                 background: "rgba(255,255,255,0.08)",
                 color: "white",
                 border: "1px solid rgba(255,255,255,0.1)",
               }}
             >
-              {assignedEvents.map((e) => (
-                <option
-                  key={e.id}
-                  value={e.id}
-                  style={{ background: "#1a1a2e", color: "white" }}
-                >
-                  {e.title}
+              {eventsLoading ? (
+                <option value="" style={{ background: "#1a1a2e", color: "#cbd5e1" }}>
+                  Đang tải danh sách sự kiện được phân công...
                 </option>
-              ))}
+              ) : assignedEvents.length === 0 ? (
+                <option value="" style={{ background: "#1a1a2e", color: "#cbd5e1" }}>
+                  Chưa có sự kiện nào được phân công soát vé
+                </option>
+              ) : (
+                assignedEvents.map((e) => (
+                  <option
+                    key={e.id}
+                    value={e.id}
+                    style={{ background: "#1a1a2e", color: "white" }}
+                  >
+                    {e.title}
+                  </option>
+                ))
+              )}
             </select>
+            {!eventsLoading && !eventLoadError && assignedEvents.length === 0 && (
+              <p
+                role="status"
+                className="mt-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 leading-relaxed"
+              >
+                Tài khoản hiện tại ({user.email || "này"}) chưa được phân công soát vé cho sự kiện nào.
+                Vui lòng đăng nhập bằng tài khoản Staff được phân công hoặc nhờ Ban tổ chức cấp quyền.
+              </p>
+            )}
             {eventLoadError && assignedEvents.length === 0 && (
               <p role="alert" className="mt-2 text-xs text-rose-300">
                 Không tải được danh sách sự kiện được phân công: {eventLoadError}
+              </p>
+            )}
+            {selectedEvent && currentSummary && scanDisabled && (
+              <p
+                role="status"
+                className="mt-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 leading-relaxed"
+              >
+                {accessRevoked
+                  ? "Quyền soát vé tại sự kiện này đã bị thu hồi."
+                  : `Cổng ${scanMode === "checkin" ? "Check-in" : "Check-out"} của sự kiện này hiện đang đóng. Vui lòng mở cổng trên Kiosk trước khi quét vé.`}
               </p>
             )}
             {selectedEvent && (
@@ -585,7 +620,7 @@ export default function QRScanner({
               type="button"
               onClick={() => void (cameraActive ? stopCamera() : startCamera())}
               disabled={!selectedEventId || scanPending || scanDisabled}
-              className="px-4 py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-50"
+              className="px-4 py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-50 disabled:cursor-not-allowed"
               style={{ background: cameraActive ? "#7f1d1d" : "#4f46e5" }}
             >
               {cameraActive ? "Tắt camera" : "Bật camera quét QR"}
@@ -615,7 +650,7 @@ export default function QRScanner({
                 placeholder="Quét hoặc dán mã QR trên vé"
                 aria-label="Mã vé sinh viên"
                 disabled={!selectedEventId || scanPending || scanDisabled}
-                className="flex-1 px-4 py-3 rounded-2xl text-sm outline-none"
+                className="flex-1 px-4 py-3 rounded-2xl text-sm outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                 style={{
                   background: "rgba(255,255,255,0.07)",
                   color: "white",
@@ -626,8 +661,8 @@ export default function QRScanner({
               <button
                 onClick={() => handleScan()}
                 disabled={!selectedEventId || scanPending || scanDisabled || !manualCode.trim()}
-                className="px-4 py-3 rounded-2xl text-sm font-semibold text-white flex-shrink-0"
-                style={{ background: "#4f46e5", opacity: scanPending ? 0.6 : 1 }}
+                className="px-4 py-3 rounded-2xl text-sm font-semibold text-white flex-shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                style={{ background: "#4f46e5" }}
               >
                 {scanPending ? "Đang kiểm tra..." : "Xác nhận"}
               </button>
