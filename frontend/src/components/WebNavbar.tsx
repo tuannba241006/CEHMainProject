@@ -121,7 +121,7 @@ export default function WebNavbar({
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between gap-3 h-16">
           {/* Left: Brand & Portal Badge */}
-          <div className="flex items-center gap-3 xl:gap-5 min-w-0 flex-1">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
             <button
               onClick={() => onNavigate("home")}
               className="flex items-center gap-2.5 text-left group focus:outline-none cursor-pointer shrink-0"
@@ -134,31 +134,31 @@ export default function WebNavbar({
                   <span className="hidden sm:inline font-display font-bold text-sm xl:text-base text-slate-900 whitespace-nowrap group-hover:text-indigo-600 transition-colors">
                     Campus Event Hub
                   </span>
-                  <span
-                    onClick={(e) => {
-                      if (!isGuest && role !== "student") {
-                        e.stopPropagation()
-                        if (role === "faculty_manager") onNavigate("/faculty/approvals")
-                        else if (role === "organizer") onNavigate("/organizer/events")
-                        else if (role === "admin" || role === "student_affairs") onNavigate("/admin/dashboard")
-                      }
-                    }}
-                    className={`hidden 2xl:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap shrink-0 ${
-                      isGuest
-                        ? "bg-slate-100 text-slate-600 border-slate-200"
-                        : "bg-indigo-50 text-indigo-700 border-indigo-100 hover:bg-indigo-100 cursor-pointer"
-                    }`}
-                  >
-                    {isGuest
-                      ? "Cổng công khai"
-                      : role === "admin" || role === "student_affairs"
-                        ? "Quản trị viên ↗"
-                        : role === "faculty_manager"
-                          ? "Ban QL Khoa ↗"
-                          : role === "organizer"
-                            ? "Ban tổ chức ↗"
-                            : "Sinh viên"}
-                  </span>
+                  {(isGuest || role !== "student") && (
+                    <span
+                      onClick={(e) => {
+                        if (!isGuest && role !== "student") {
+                          e.stopPropagation()
+                          if (role === "faculty_manager") onNavigate("/faculty/approvals")
+                          else if (role === "organizer") onNavigate("/organizer/events")
+                          else if (role === "admin" || role === "student_affairs") onNavigate("/admin/dashboard")
+                        }
+                      }}
+                      className={`hidden xl:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap shrink-0 ${
+                        isGuest
+                          ? "bg-slate-100 text-slate-600 border-slate-200"
+                          : "bg-indigo-50 text-indigo-700 border-indigo-100 hover:bg-indigo-100 cursor-pointer"
+                      }`}
+                    >
+                      {isGuest
+                        ? "Cổng công khai"
+                        : role === "admin" || role === "student_affairs"
+                          ? "Quản trị viên ↗"
+                          : role === "faculty_manager"
+                            ? "Ban QL Khoa ↗"
+                            : "Ban tổ chức ↗"}
+                    </span>
+                  )}
                 </div>
                 <p className="hidden xl:block text-[11px] text-slate-500 font-normal whitespace-nowrap leading-tight">
                   Cổng sự kiện & rèn luyện đại học
@@ -167,10 +167,10 @@ export default function WebNavbar({
             </button>
 
             {/* Center Navigation Links (Desktop) */}
-            <nav className="hidden md:flex items-center gap-1 xl:gap-1.5 min-w-0 flex-1 overflow-x-auto">
+            <nav className="hidden md:flex items-center gap-1 min-w-0 flex-1 overflow-x-auto">
               <button
                 onClick={() => onNavigate("home")}
-                className={`px-2.5 xl:px-3 py-1.5 xl:py-2 rounded-lg text-xs xl:text-sm font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                className={`px-2.5 py-1.5 rounded-lg text-xs xl:text-[13px] font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                   isExplore
                     ? "bg-indigo-50 text-indigo-700"
                     : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
@@ -183,7 +183,7 @@ export default function WebNavbar({
                 <>
                   <button
                     onClick={() => onNavigate("tickets")}
-                    className={`flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 xl:py-2 rounded-lg text-xs xl:text-sm font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs xl:text-[13px] font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                       isTickets
                         ? "bg-indigo-50 text-indigo-700"
                         : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
@@ -199,7 +199,7 @@ export default function WebNavbar({
 
                   <button
                     onClick={() => onNavigate("achievements")}
-                    className={`px-2.5 xl:px-3 py-1.5 xl:py-2 rounded-lg text-xs xl:text-sm font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                    className={`px-2.5 py-1.5 rounded-lg text-xs xl:text-[13px] font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                       isAchievements
                         ? "bg-indigo-50 text-indigo-700"
                         : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
@@ -211,7 +211,7 @@ export default function WebNavbar({
                   {/* Sinh viên thường tự quét mã QR trên màn chiếu Kiosk hội trường (UC-OPS-03) */}
                   <button
                     onClick={() => onNavigate("checkin")}
-                    className={`flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 xl:py-2 rounded-lg text-xs xl:text-sm font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs xl:text-[13px] font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                       isCheckin
                         ? "bg-cyan-50 text-cyan-800"
                         : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
@@ -225,11 +225,11 @@ export default function WebNavbar({
                   {hasCheckinPermission && (
                     <button
                       onClick={() => onNavigate("staff-scanner")}
-                      className="flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 xl:py-2 rounded-lg text-xs xl:text-sm font-semibold whitespace-nowrap shrink-0 bg-amber-600 hover:bg-amber-700 text-white shadow-xs transition-all cursor-pointer"
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs xl:text-[13px] font-semibold whitespace-nowrap shrink-0 bg-amber-600 hover:bg-amber-700 text-white shadow-xs transition-all cursor-pointer"
                       title="Chức năng dành cho CTV: Hướng camera quét mã QR trên vé của sinh viên"
                     >
-                      <Camera className="w-4 h-4 shrink-0" />
-                      <span>Soát vé CTV (Quét vé SV)</span>
+                      <Camera className="w-3.5 h-3.5 shrink-0" />
+                      <span>Soát vé CTV</span>
                     </button>
                   )}
                 </>
