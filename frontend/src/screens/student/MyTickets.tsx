@@ -1,3 +1,7 @@
+import { ticketsService } from "../../api/services/tickets.service"
+import { triggerFileDownload } from "../../api/client"
+import Modal from "../../components/Modal"
+import type { Ticket as ApiTicket } from "../../data/contract"
 import { useState, useEffect } from "react"
 import { useLocation } from "react-router"
 import { QRCodeSVG } from "qrcode.react"
@@ -5,7 +9,7 @@ import type { Ticket } from "../../data/mock"
 import { useApp } from "../../context/AppContext"
 import { useUser } from "../../context/UserContext"
 import { useToast } from "../../components/Toast"
-import { parseCalendarDate } from "../../utils/date"
+import { parseCalendarDate, formatVietnamDateTime } from "../../utils/date"
 import {
   CertificateBadge,
   CertificatePreview,
@@ -34,10 +38,17 @@ const STATUS_STYLES: Record<string, { bg: string; text: string; label: string }>
     attended: { bg: "#dcfce7", text: "#15803d", label: "Đã tham dự" },
     cancelled: { bg: "#fee2e2", text: "#b91c1c", label: "Đã hủy" },
     DaDangKy: { bg: "#eef2ff", text: "#4338ca", label: "Chưa check-in" },
+    checked_in: { bg: "#dcfce7", text: "#15803d", label: "Đã check-in" },
+    checked_out: { bg: "#e0f2fe", text: "#0369a1", label: "Đã check-out" },
     DaCheckIn: { bg: "#dcfce7", text: "#15803d", label: "Đã check-in" },
     DaCheckOut: { bg: "#e0f2fe", text: "#0369a1", label: "Đã check-out" },
     DaHuy: { bg: "#fee2e2", text: "#b91c1c", label: "Đã hủy" },
   }
+
+function canCancel(ticket: Ticket, now: number): boolean {
+  const deadline = Date.parse(ticket.han_chot_huy || "")
+  return ticket.cho_phep_huy === true && ticket.trang_thai === "DaDangKy" && Number.isFinite(deadline) && now < deadline
+}
 
 interface Props {
   onNavigate: (screen: string) => void
@@ -109,12 +120,15 @@ export default function MyTickets({
 
   const myTickets = tickets.filter(
     (t) =>
-      t.studentId === user.studentId ||
-      t.studentId === "22521001" ||
-      t.studentId === "22520001",
+      t.studentId === user.studentId,
   )
-  const upcoming = myTickets.filter((t) => t.status === "pending")
-  const history = myTickets.filter((t) => t.status !== "pending")
+  const isUpcoming = (ticket: Ticket) => {
+    if (ticket.trang_thai === "DaHuy" || ticket.status === "cancelled") return false
+    if (ticket.trang_thai_su_kien) return !["COMPLETED", "CANCELLED"].includes(ticket.trang_thai_su_kien)
+    return ticket.status === "pending"
+  }
+  const upcoming = myTickets.filter(isUpcoming)
+  const history = myTickets.filter(t => !isUpcoming(t))
   const list = tab === "upcoming" ? upcoming : history
   const waitlistPriority: Record<string, number> = {
     OFFERED: 0,
@@ -141,7 +155,6 @@ export default function MyTickets({
   useEffect(() => {
     const syncAt = Date.now()
     setOfferSyncMs(syncAt)
-    if (!hasOfferedWaitlist) return
     setNowMs(syncAt)
     const timer = setInterval(() => {
       setNowMs(Date.now())
@@ -150,18 +163,19 @@ export default function MyTickets({
   }, [hasOfferedWaitlist, offerSyncKey])
 
   async function handleCancel() {
-    if (!showCancelModal || cancelling) return
+    if (!showCancelModal || !canCancel(showCancelModal, Date.now()) || cancelling || cancelReason.trim().length < 3 || cancelReason.trim().length > 255) return
     setCancelling(true)
-    const result = await cancelTicket(showCancelModal.id, cancelReason)
-    setCancelling(false)
+    try {
+    const result = await cancelTicket(showCancelModal.id, cancelReason.trim())
     if (result.success) {
       showToast("Đã hủy vé thành công", "success")
       setShowCancelModal(null)
       setCancelReason("")
     } else {
       showToast(result.error ?? "Hủy vé thất bại", "error")
-      setShowCancelModal(null)
     }
+    } catch (error) { showToast(getApiErrorMessage(error), "error") }
+    finally { setCancelling(false) }
   }
 
   return (
@@ -290,7 +304,7 @@ export default function MyTickets({
               </h3>
               <p className="text-sm text-slate-500 mt-2">
                 Khi sự kiện giới hạn chỗ hết vé, bạn có thể tham gia hàng đợi
-                FIFO trước mốc T-2h.
+                theo thứ tự đăng ký, đóng trước giờ bắt đầu 2 giờ.
               </p>
             </div>
           ) : (
@@ -302,7 +316,7 @@ export default function MyTickets({
                 },
                 WAITING: {
                   badge: `Hàng đợi #${entry.so_thu_tu}`,
-                  desc: `Đang chờ slot trống (Thứ tự FIFO #${entry.so_thu_tu}). Khi có sinh viên hủy vé trước T-4h, hệ thống tự động kiểm tra trùng lịch và gửi suất nhận vé ưu tiên cho bạn. Hàng đợi tự động đóng tại mốc T-2h.`,
+                  desc: `Đang chờ chỗ trống (Thứ tự đăng ký #${entry.so_thu_tu}). Khi có sinh viên hủy vé trước 4 giờ trước khi bắt đầu, hệ thống tự động kiểm tra trùng lịch và gửi suất nhận vé ưu tiên cho bạn. Hàng đợi tự động đóng tại mốc 2 giờ trước khi bắt đầu.`,
                 },
                 ACCEPTED: {
                   badge: "Đã nhận vé",
@@ -321,7 +335,7 @@ export default function MyTickets({
                   desc: "Lượt chờ bị bỏ qua vì trùng khung giờ với sự kiện giới hạn slot bạn đang giữ vé.",
                 },
                 CLOSED_WAITLIST: {
-                  badge: "Hàng đợi đã đóng (T-2h)",
+                  badge: "Hàng đợi đã đóng trước giờ bắt đầu 2 giờ",
                   desc: "Danh sách chờ đã đóng trước giờ sự kiện 2 tiếng.",
                 },
                 CANCELLED: {
@@ -385,7 +399,7 @@ export default function MyTickets({
                         remainingSec !== null
                           ? `${String(Math.floor(remainingSec / 60)).padStart(2, "0")}:${String(remainingSec % 60).padStart(2, "0")}`
                           : null
-                      const isExpired = remainingSec === 0
+                      const isExpired = remainingSec === 0 || entry.co_the_nhan_ve === false
                       const isProcessing = processingWaitlistId === entry.id
 
                       return (
@@ -557,7 +571,7 @@ export default function MyTickets({
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             {list.map((ticket) => {
-              const ss = STATUS_STYLES[ticket.status] ?? STATUS_STYLES.pending
+              const ss = STATUS_STYLES[ticket.trang_thai || ticket.status] ?? STATUS_STYLES.pending
               const dateObj = parseCalendarDate(ticket.eventDate) ?? new Date(0)
               const dayStr = dateObj.toLocaleDateString("vi-VN", {
                 day: "2-digit",
@@ -626,7 +640,7 @@ export default function MyTickets({
                       {ticket.checkinTime && (
                         <div className="flex items-center gap-2 text-emerald-700 font-medium pt-1">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                          <span>Check-in lúc {ticket.checkinTime}</span>
+                          <span>Check-in lúc {formatVietnamDateTime(ticket.checkinTime)}</span>
                         </div>
                       )}
                     </div>
@@ -646,6 +660,7 @@ export default function MyTickets({
                         <>
                           <button
                             onClick={() => setShowCancelModal(ticket)}
+                            disabled={!canCancel(ticket, nowMs)}
                             className="px-3 py-2 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                           >
                             Hủy vé
@@ -706,7 +721,7 @@ export default function MyTickets({
                 DECLINED: "Đã từ chối",
                 EXPIRED: "Hết hạn xác nhận",
                 SKIPPED_CONFLICT: "Bỏ qua do trùng lịch",
-                CLOSED_WAITLIST: "Hàng đợi đã đóng (T-2h)",
+                CLOSED_WAITLIST: "Hàng đợi đã đóng trước giờ bắt đầu 2 giờ",
                 CANCELLED: "Sự kiện đã hủy",
               }
               return (
@@ -823,10 +838,7 @@ export default function MyTickets({
 
       {/* Centered Web Cancel Confirm Modal */}
       {showCancelModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
-          onClick={() => setShowCancelModal(null)}
-        >
+        <Modal open title="Xác nhận hủy đăng ký" onClose={() => { if (!cancelling) setShowCancelModal(null) }}>
           <div
             className="bg-white rounded-3xl w-full max-w-sm p-6 sm:p-8 shadow-2xl border border-slate-100"
             onClick={(e) => e.stopPropagation()}
@@ -869,33 +881,33 @@ export default function MyTickets({
                 className="w-full p-3 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo"
               />
               <span className="block text-[11px] text-slate-400 mt-1">
-                Chỉ vé DaDangKy và trước mốc T-4h mới được hủy.
+                Chỉ vé chưa sử dụng và trước giờ bắt đầu ít nhất 4 giờ mới được hủy.
               </span>
             </label>
 
             <div className="flex gap-3">
               <button
                 onClick={() => setShowCancelModal(null)}
-                disabled={cancelling || !cancelReason.trim()}
+                disabled={cancelling}
                 className="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
                 Giữ vé
               </button>
               <button
                 onClick={handleCancel}
-                disabled={cancelling}
+                disabled={cancelling || !canCancel(showCancelModal, nowMs) || cancelReason.trim().length < 3 || cancelReason.trim().length > 255}
                 className="flex-1 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 cursor-pointer disabled:opacity-50"
               >
                 {cancelling ? "Đang hủy..." : "Xác nhận hủy"}
               </button>
             </div>
           </div>
-        </div>
+        </Modal>
       )}
 
       {/* Centered Web AfterEvent Modal */}
       {afterEvent && (
-        <AfterEvent ticket={afterEvent} onClose={() => setAfterEvent(null)} />
+        <AfterEvent key={afterEvent.id} ticket={afterEvent} onClose={() => setAfterEvent(null)} />
       )}
     </div>
   )
@@ -912,7 +924,6 @@ function AfterEvent({
   const {
     attendanceRecords,
     surveyResponses,
-    submitSurvey,
     certificates,
     requestStudentReview,
   } = useApp()
@@ -922,44 +933,55 @@ function AfterEvent({
   const [reviewOpen, setReviewOpen] = useState(false)
   const [reviewReason, setReviewReason] = useState("")
   const [form, setForm] = useState({
-    overall: 5,
+    speaker: 5,
     content: 5,
     organization: 4,
-    venue: 4,
     useful: "",
     improvement: "",
-    joinAgain: true,
   })
 
+  const [freshTicket, setFreshTicket] = useState<ApiTicket | null>(null)
+  const [feedbackError, setFeedbackError] = useState("")
+  const [sendingFeedback, setSendingFeedback] = useState(false)
+  useEffect(() => {
+    let active = true
+    setFreshTicket(null)
+    setFeedbackError("")
+    let timer: ReturnType<typeof setTimeout>
+    async function read() {
+      try {
+        const response = await ticketsService.detail(ticket.ma_dang_ky || Number(ticket.id))
+        if (!active) return
+        setFreshTicket(response.data)
+        setFeedbackError("")
+        const serverNow = Date.parse(response.server_time || "") || Date.now()
+        const left = Date.parse(response.data.han_feedback || "") - serverNow
+        timer = setTimeout(read, left > 0 ? Math.max(250, Math.min(30000, left)) : 30000)
+      } catch (error) { if (active) setFeedbackError(getApiErrorMessage(error)) }
+    }
+    void read()
+    return () => { active = false; clearTimeout(timer) }
+  }, [ticket.id, ticket.ma_dang_ky])
+  const feedbackAllowed = !feedbackError && !!freshTicket?.co_the_feedback && !freshTicket.da_chot_drl
+  const feedbackReason = freshTicket?.da_chot_drl ? "Danh sách ĐRL đã khóa chốt. Cần Admin mở khóa để cứu xét."
+    : freshTicket?.han_feedback && Date.parse(freshTicket.han_feedback) <= Date.now() ? "Đã hết thời hạn làm khảo sát."
+      : "Bạn cần hoàn thành Check-out với tỷ lệ ĐRL hợp lệ và sự kiện đã kết thúc."
   const [remoteCert, setRemoteCert] = useState<Certificate | null>(null)
 
   useEffect(() => {
     let cancelled = false
+    setRemoteCert(null)
     const ticketId = ticket.ma_dang_ky || Number(ticket.id)
     if (ticketId && !isNaN(Number(ticketId))) {
       certificatesService
-        .issue(ticketId)
+        .mine()
         .then((res) => {
-          if (!cancelled && res.data) {
-            setRemoteCert(res.data as unknown as Certificate)
+          if (!cancelled && Array.isArray(res.data)) {
+            const found = res.data.find((c) => c.ma_dang_ky === ticketId)
+            setRemoteCert(found ? found as unknown as Certificate : null)
           }
         })
-        .catch(() => {
-          certificatesService
-            .mine()
-            .then((res) => {
-              if (!cancelled && res.data && Array.isArray(res.data)) {
-                const numEventId = Number(ticket.ma_su_kien) || Number(ticket.eventId)
-                const found = res.data.find(
-                  (c: any) =>
-                    (ticket.ma_dang_ky && c.ma_dang_ky === ticket.ma_dang_ky) ||
-                    (numEventId && c.ma_su_kien === numEventId),
-                )
-                if (found) setRemoteCert(found as unknown as Certificate)
-              }
-            })
-            .catch(() => {})
-        })
+        .catch(() => { if (!cancelled) setRemoteCert(null) })
     }
     return () => {
       cancelled = true
@@ -967,8 +989,22 @@ function AfterEvent({
   }, [ticket])
 
   const record = attendanceRecords.find(
-    (row) => row.studentId === user.studentId,
+    (row) => row.studentId === user.studentId && row.eventId === ticket.eventId,
   )
+  const formatResult = (value: number | null | undefined, unit: string) => value == null ? "Chưa có dữ liệu" : `${value}${unit}`
+  const formatTime = formatVietnamDateTime
+  const [downloading, setDownloading] = useState(false)
+  async function downloadCertificate() {
+    if (downloading || !freshTicket?.co_the_nhan_chung_nhan || feedbackError) return
+    setDownloading(true)
+    try {
+      const result = await certificatesService.issue(ticket.ma_dang_ky || Number(ticket.id))
+      setRemoteCert(result.data as unknown as Certificate)
+      const blob = await certificatesService.download(result.data.id)
+      triggerFileDownload(blob, `chung-nhan-${result.data.id}.pdf`, "application/pdf")
+    } catch (error) { showToast(getApiErrorMessage(error), "error") }
+    finally { setDownloading(false) }
+  }
   const myCertificate = certificates.find(
     (item) =>
       item.studentId === user.studentId && item.eventId === ticket.eventId,
@@ -984,42 +1020,34 @@ function AfterEvent({
         status: (remoteCert as any).da_thu_hoi ? "revoked" : ((remoteCert as any).status || "issued"),
       }
     : myCertificate
-  const sent = surveyResponses.some(
+  const sent = !!freshTicket?.da_feedback || surveyResponses.some(
     (item) =>
       item.eventId === ticket.eventId && item.studentId === user.studentId,
   )
 
   async function sendSurvey() {
+    if (sendingFeedback || !feedbackAllowed) return
+    setSendingFeedback(true)
+    setFeedbackError("")
     try {
       const comment = [form.useful, form.improvement]
         .filter(Boolean)
         .join(". ")
         .trim()
-      const numericEventId =
-        Number(ticket.ma_su_kien) ||
-        Number(ticket.eventId) ||
-        Number(String(ticket.eventId).replace(/\D/g, "")) ||
-        101
-      await feedbackService.submit(numericEventId, {
-        diem_noi_dung: form.content || 5,
-        diem_dien_gia: form.overall || 5,
-        diem_to_chuc: form.organization || 5,
-        y_kien_dong_gop: comment || "Đánh giá chất lượng sự kiện",
+      const numericEventId = Number(ticket.ma_su_kien) || Number(ticket.eventId)
+      if (!Number.isFinite(numericEventId) || numericEventId <= 0) throw new Error("Không xác định được sự kiện của vé.")
+      const response = await feedbackService.submit(numericEventId, {
+        diem_noi_dung: form.content,
+        diem_dien_gia: form.speaker,
+        diem_to_chuc: form.organization,
+        y_kien_dong_gop: comment || undefined,
       })
-      const result = submitSurvey({
-        eventId: ticket.eventId,
-        studentId: user.studentId,
-        ...form,
-      })
-      showToast(
-        result.success
-          ? "Đã gửi đánh giá thành công! Bạn đã đủ điều kiện nhận ĐRL và tải Giấy chứng nhận."
-          : result.error || "Không thể gửi đánh giá.",
-        result.success ? "success" : "error",
-      )
+      setFreshTicket(response.data)
+      showToast("Đã gửi đánh giá thành công.", "success")
     } catch (err) {
+      setFeedbackError(getApiErrorMessage(err))
       showToast(getApiErrorMessage(err), "error")
-    }
+    } finally { setSendingFeedback(false) }
   }
 
   function sendReview() {
@@ -1035,10 +1063,7 @@ function AfterEvent({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto"
-      onClick={onClose}
-    >
+    <Modal open title="Kết quả sau sự kiện" onClose={onClose}>
       <div
         className="bg-white rounded-3xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-100 my-auto"
         onClick={(e) => e.stopPropagation()}
@@ -1092,29 +1117,26 @@ function AfterEvent({
                 </h3>
                 <span
                   className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                    record?.status === "recognized"
+                    freshTicket?.da_chot_drl
                       ? "bg-emerald-50 text-emerald-700"
                       : "bg-amber-50 text-amber-700"
                   }`}
                 >
-                  {record?.status === "recognized"
-                    ? "Đã công nhận chính thức"
-                    : "Đang thẩm định"}
+                  {freshTicket?.da_chot_drl ? "Đã khóa chốt kết quả CEH" : "Đang đối soát kết quả CEH"}
                 </span>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 {[
-                  ["Check-in", ticket.checkinTime || "—"],
-                  ["Check-out", ticket.checkoutTime || "—"],
-                  ["Thời lượng hợp lệ", (record?.validMinutes || 0) + " phút"],
-                  ["Tỷ lệ tham gia", (record?.participationRatio || 0) + "%"],
-                  ["Điểm đề xuất", (record?.proposedPoints || 0) + " điểm"],
+                  ["Check-in", formatTime(freshTicket?.thoi_gian_check_in)],
+                  ["Check-out", formatTime(freshTicket?.thoi_gian_check_out)],
+                  ["Thời lượng hợp lệ", formatResult(freshTicket?.thoi_luong_tham_du_phut, " phút")],
+                  ["Tỷ lệ tham gia", formatResult(freshTicket?.ty_le_tham_du_pct, "%")],
+                  ["Tỷ lệ hưởng ĐRL", formatResult(freshTicket?.ti_le_drl == null ? null : freshTicket.ti_le_drl * 100, "%")],
+                  ["Điểm đề xuất", formatResult(freshTicket?.diem_drl_du_kien, " điểm")],
                   [
-                    "Điểm chính thức",
-                    record?.officialPoints !== undefined
-                      ? record.officialPoints + " điểm"
-                      : "Chưa công nhận",
+                    "Điểm thực nhận CEH",
+                    formatResult(freshTicket?.diem_cong_thuc_nhan, " điểm"),
                   ],
                 ].map(([label, value]) => (
                   <div
@@ -1132,8 +1154,7 @@ function AfterEvent({
               </div>
 
               <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-100 text-xs text-indigo-800 leading-relaxed">
-                Điểm này là điểm đóng góp từ sự kiện, được chuyển tự động vào
-                bảng điểm cá nhân sau khi Phòng CTSV duyệt.
+                Kết quả hoạt động tại CEH; điểm rèn luyện học kỳ chính thức được xác định theo quy trình của nhà trường.
               </div>
 
               <button
@@ -1150,10 +1171,10 @@ function AfterEvent({
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h3 className="font-display font-semibold text-slate-900">
-                    Khảo sát ẩn danh 48 giờ
+                    Khảo sát đánh giá sự kiện
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Mở trong vòng 48 giờ sau khi sự kiện kết thúc
+                    {freshTicket?.han_feedback ? "Hạn gửi: " + new Date(freshTicket.han_feedback).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }) : "Đang kiểm tra thời hạn khảo sát"}
                   </p>
                 </div>
                 <span
@@ -1163,7 +1184,7 @@ function AfterEvent({
                       : "bg-purple-50 text-purple-700"
                   }`}
                 >
-                  {sent ? "Đã gửi đánh giá" : "Đang mở khảo sát"}
+                  {sent ? "Đã gửi đánh giá" : feedbackAllowed ? "Đang mở khảo sát" : "Chưa thể gửi khảo sát"}
                 </span>
               </div>
 
@@ -1173,6 +1194,8 @@ function AfterEvent({
                 5 phản hồi.
               </div>
 
+              {feedbackError && <p role="alert" className="text-xs text-rose-700">{feedbackError}</p>}
+              {!sent && !feedbackAllowed && <p role="status" className="text-sm text-amber-800">{freshTicket ? feedbackReason : "Đang kiểm tra điều kiện khảo sát…"}</p>}
               {sent ? (
                 <div className="text-center py-8">
                   <p className="font-semibold text-emerald-700 text-sm">
@@ -1185,9 +1208,9 @@ function AfterEvent({
               ) : (
                 <div className="space-y-4 pt-2">
                   <Rating
-                    label="Mức độ hài lòng chung"
-                    value={form.overall}
-                    onChange={(value) => setForm({ ...form, overall: value })}
+                    label="Diễn giả"
+                    value={form.speaker}
+                    onChange={(value) => setForm({ ...form, speaker: value })}
                   />
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <Rating
@@ -1201,11 +1224,6 @@ function AfterEvent({
                       onChange={(value) =>
                         setForm({ ...form, organization: value })
                       }
-                    />
-                    <Rating
-                      label="Địa điểm"
-                      value={form.venue}
-                      onChange={(value) => setForm({ ...form, venue: value })}
                     />
                   </div>
                   <label className="block text-xs font-medium text-slate-700">
@@ -1232,25 +1250,12 @@ function AfterEvent({
                       placeholder="Góp ý cho sự kiện sau..."
                     />
                   </label>
-                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={form.joinAgain}
-                      onChange={(e) =>
-                        setForm({ ...form, joinAgain: e.target.checked })
-                      }
-                      className="rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-                    />
-                    <span>
-                      Tôi muốn tiếp tục tham gia các sự kiện tương tự trong
-                      tương lai
-                    </span>
-                  </label>
                   <button
                     onClick={sendSurvey}
+                    disabled={!feedbackAllowed || sendingFeedback}
                     className="w-full py-3 rounded-xl bg-indigo-600 text-white font-semibold text-xs hover:bg-indigo-700 transition-colors cursor-pointer"
                   >
-                    Gửi phản hồi ẩn danh
+                    {sendingFeedback ? "Đang gửi…" : "Gửi phản hồi ẩn danh"}
                   </button>
                 </div>
               )}
@@ -1286,7 +1291,7 @@ function AfterEvent({
               ) : (
                 <div className="text-center py-8 bg-slate-50 rounded-2xl border border-slate-100">
                   <p className="font-semibold text-slate-700 text-xs">
-                    Đang chờ Phòng CTSV cấp phát
+                    {freshTicket?.co_the_nhan_chung_nhan ? "Bạn đủ điều kiện tải chứng nhận" : "Chưa đủ điều kiện nhận chứng nhận"}
                   </p>
                   <p className="text-[11px] text-slate-400 mt-1">
                     Chứng nhận số sẽ được cấp sau khi hoàn tất đối soát dữ liệu
@@ -1294,6 +1299,11 @@ function AfterEvent({
                   </p>
                 </div>
               )}
+              <button type="button" onClick={downloadCertificate}
+                disabled={downloading || !freshTicket?.co_the_nhan_chung_nhan || !!feedbackError}
+                className="w-full py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold disabled:opacity-50">
+                {downloading ? "Đang tải…" : "Tải chứng nhận PDF"}
+              </button>
             </section>
           )}
         </div>
@@ -1346,7 +1356,7 @@ function AfterEvent({
           onClose={() => setPreview(null)}
         />
       )}
-    </div>
+    </Modal>
   )
 }
 
@@ -1367,6 +1377,8 @@ function Rating({
           <button
             key={star}
             type="button"
+            aria-label={`${label}: ${star} trên 5 sao`}
+            aria-pressed={star === value}
             onClick={() => onChange(star)}
             className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
               star <= value

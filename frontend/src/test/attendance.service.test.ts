@@ -20,11 +20,12 @@ describe("AttendanceService Unit Tests (frontend/src/api/services/attendance.ser
       che_do_hien_tai: "CHECK_IN" as const,
       cong_check_in_mo: true,
       cong_check_out_mo: false,
-      totp_code: "123456",
-      qr_payload: "CEH1.KIOSK.101.123456",
-      chu_ky_giay: 30,
+      manual_code: "K7MP4XQ9",
+      totp_code: "K7MP4XQ9",
+      qr_payload: "CEH2K.101.12.IN.179636040." + "a".repeat(43),
+      chu_ky_giay: 10,
       het_han_luc: "2026-11-20T09:00:30Z",
-      expires_in_seconds: 30,
+      expires_in_seconds: 10,
     }
 
     const spy = vi.spyOn(api, "get").mockResolvedValue({
@@ -36,7 +37,7 @@ describe("AttendanceService Unit Tests (frontend/src/api/services/attendance.ser
 
     expect(spy).toHaveBeenCalledWith("/kiosk/totp-stream", { kioskToken: "token-kiosk-xyz" })
     expect(result.success).toBe(true)
-    expect(result.data.totp_code).toBe("123456")
+    expect(result.data.totp_code).toBe("K7MP4XQ9")
   })
 
   /**
@@ -84,7 +85,7 @@ describe("AttendanceService Unit Tests (frontend/src/api/services/attendance.ser
    * Expected: POST /attendance/self-check-in with X-Device-Id header
    */
   it("should send device ID in headers during self-checkin", async () => {
-    const payload = { ma_su_kien: 101, dynamic_totp_code: "123456" }
+    const payload = { ma_su_kien: 101, manual_code: "K7MP4XQ9" }
     const deviceId = "device-uuid-987654"
 
     const spy = vi.spyOn(api, "post").mockResolvedValue({

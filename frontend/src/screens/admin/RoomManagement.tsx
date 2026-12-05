@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
 import { useNavigate } from "react-router"
-import { ROOMS } from "../../data/mock"
 import type { RoomPublic, RoomScheduleEntry } from "../../data/contract"
 import { roomsService } from "../../api/services/rooms.service"
 import { useCollection } from "../../hooks/useCollection"
@@ -46,9 +45,8 @@ export default function RoomManagement({
   const { logout } = useUser()
   const { showToast } = useToast()
 
-  const col = useCollection<RoomPublic>("admin_rooms", ROOMS, "ma_phong", {
+  const col = useCollection<RoomPublic>("admin_rooms", [], "ma_phong", {
     list: async () => {
-      try {
         const res = await roomsService.list()
         const rawList = (res.data || []) as Array<
           Partial<RoomPublic> & {
@@ -59,36 +57,29 @@ export default function RoomManagement({
         const mapped: RoomPublic[] = rawList.map((r) => ({
           ma_phong: Number(r.ma_phong),
           ten_phong: r.ten_phong || "Hội trường",
-          suc_chua: Number(r.suc_chua_toi_da ?? r.suc_chua ?? 100),
+          suc_chua: Number(r.suc_chua_toi_da ?? r.suc_chua),
           co_so: (r.co_so === "CoSo2" ? "CoSo2" : "CoSo1") as RoomPublic["co_so"],
-          toa_nha: r.toa_nha || (r.co_so === "CoSo2" ? "Tòa B" : "Tòa A"),
-          vi_tri_tang: Number(r.vi_tri_tang ?? 1),
+          toa_nha: r.toa_nha,
+          vi_tri_tang: r.vi_tri_tang,
           thiet_bi: {
-            may_chieu: Boolean(
-              r.trang_thiet_bi?.may_chieu ?? r.thiet_bi?.may_chieu ?? true,
-            ),
-            am_thanh: Boolean(
-              r.trang_thiet_bi?.am_thanh ?? r.thiet_bi?.am_thanh ?? true,
-            ),
-            wifi: Boolean(r.trang_thiet_bi?.wifi ?? r.thiet_bi?.wifi ?? true),
+            may_chieu: r.trang_thiet_bi?.may_chieu ?? r.thiet_bi?.may_chieu,
+            am_thanh: r.trang_thiet_bi?.am_thanh ?? r.thiet_bi?.am_thanh,
+            wifi: r.trang_thiet_bi?.wifi ?? r.thiet_bi?.wifi,
           },
+          trang_thiet_bi: r.trang_thiet_bi,
           trang_thai: (r.trang_thai === "BaoTri" ? "BaoTri" : "KhaDung") as RoomPublic["trang_thai"],
           bao_tri_tu_ngay: r.bao_tri_tu_ngay || null,
           bao_tri_den_ngay: r.bao_tri_den_ngay || null,
           ly_do_bao_tri: r.ly_do_bao_tri || null,
         }))
         return { data: mapped }
-      } catch (err) {
-        showToast(getApiErrorMessage(err), "error")
-        return { data: [] }
-      }
     },
     create: (i) => roomsService.create(i),
     update: (id, i) => roomsService.update(id, i),
     remove: (id) => roomsService.remove(id),
-  })
+  }, { cache: false })
 
-  const [selected, setSelected] = useState<number | undefined>(ROOMS[0]?.ma_phong)
+  const [selected, setSelected] = useState<number | undefined>()
   const [dialog, setDialog] = useState<"new" | "edit" | null>(null)
   const [selectedDate, setSelectedDate] = useState(() => {
     const today = new Date()
@@ -96,17 +87,25 @@ export default function RoomManagement({
   })
   const [scheduleData, setScheduleData] = useState<RoomScheduleEntry[]>([])
   const [loadingSchedule, setLoadingSchedule] = useState(false)
+  const [scheduleError, setScheduleError] = useState("")
+  const [scheduleKey, setScheduleKey] = useState("")
+  const [scheduleRevision, setScheduleRevision] = useState(0)
 
   const room = useMemo(
-    () => col.items.find((item) => item.ma_phong === selected) ?? col.items[0],
-    [col.items, selected],
+    () => col.error || col.loading ? undefined : col.items.find((item) => item.ma_phong === selected) ?? col.items[0],
+    [col.items, selected, col.error, col.loading],
   )
+
+  const scheduleReady = !loadingSchedule && !scheduleError && scheduleKey === `${room?.ma_phong}:${selectedDate}`
 
   // UC-ROOM-02: Query dynamic schedule for the selected room & date
   useEffect(() => {
-    if (!room?.ma_phong) return
+    if (!room?.ma_phong) { setLoadingSchedule(false); setScheduleData([]); setScheduleKey(""); return }
     let cancelled = false
     setLoadingSchedule(true)
+    setScheduleError("")
+    setScheduleData([])
+    setScheduleKey("")
     roomsService
       .schedule(room.ma_phong, {
         tu_ngay: `${selectedDate}T00:00:00`,
@@ -115,10 +114,11 @@ export default function RoomManagement({
       .then((res) => {
         if (!cancelled && res.data) {
           setScheduleData(res.data)
+          setScheduleKey(`${room.ma_phong}:${selectedDate}`)
         }
       })
-      .catch(() => {
-        if (!cancelled) setScheduleData([])
+      .catch((error: unknown) => {
+        if (!cancelled) { setScheduleData([]); setScheduleError(getApiErrorMessage(error)) }
       })
       .finally(() => {
         if (!cancelled) setLoadingSchedule(false)
@@ -126,7 +126,7 @@ export default function RoomManagement({
     return () => {
       cancelled = true
     }
-  }, [room?.ma_phong, selectedDate])
+  }, [room?.ma_phong, selectedDate, scheduleRevision])
 
   // UC-ROOM-01.AC.1: Room Fields with Maintenance Configuration
   const roomFields: FieldSpec[] = [
@@ -146,15 +146,6 @@ export default function RoomManagement({
         { value: "CoSo1", label: "Cơ sở 1 (Thủ Đức)" },
         { value: "CoSo2", label: "Cơ sở 2" },
       ],
-    },
-    { name: "toa_nha", label: "Tòa nhà", required: true },
-    {
-      name: "vi_tri_tang",
-      label: "Tầng (từ 1 đến 20)",
-      type: "number",
-      required: true,
-      min: 1,
-      max: 20,
     },
     {
       name: "trang_thai",
@@ -190,7 +181,7 @@ export default function RoomManagement({
     const base =
       dialog === "edit" && room
         ? room
-        : { ma_phong: 0, thiet_bi: { may_chieu: true, am_thanh: true, wifi: true } }
+        : { ma_phong: 0, thiet_bi: {}, trang_thiet_bi: null }
 
     const trangThai = (v.trang_thai === "BaoTri" ? "BaoTri" : "KhaDung") as "KhaDung" | "BaoTri"
     let tuNgay: string | null = null
@@ -234,8 +225,6 @@ export default function RoomManagement({
           suc_chua: Number(v.suc_chua),
           suc_chua_toi_da: Number(v.suc_chua),
           co_so: v.co_so as RoomPublic["co_so"],
-          toa_nha: String(v.toa_nha),
-          vi_tri_tang: Number(v.vi_tri_tang),
           trang_thai: trangThai,
           bao_tri_tu_ngay: tuNgay,
           bao_tri_den_ngay: denNgay,
@@ -243,11 +232,7 @@ export default function RoomManagement({
             trangThai === "BaoTri"
               ? String(v.ly_do_bao_tri || "Bảo trì định kỳ trang thiết bị hội trường")
               : null,
-          trang_thiet_bi: {
-            may_chieu: Boolean(v.may_chieu ?? true),
-            am_thanh: Boolean(v.am_thanh ?? true),
-            wifi: Boolean(v.wifi ?? true),
-          },
+          trang_thiet_bi: base.trang_thiet_bi ?? base.thiet_bi,
           xac_nhan_bo_qua_canh_bao: Boolean(v.xac_nhan_bo_qua_canh_bao ?? false),
         },
         dialog === "new",
@@ -426,7 +411,8 @@ export default function RoomManagement({
           </button>
         </p>
       )}
-      <div className="grid lg:grid-cols-3 gap-6 mt-4">
+      {!col.loading && !col.error && col.items.length === 0 && <p role="status" className="mt-4">Chưa có phòng trong danh mục.</p>}
+      {!col.loading && !col.error && <div className="grid lg:grid-cols-3 gap-6 mt-4">
         <div className="space-y-3">
           {col.items.map((item) => (
             <button
@@ -451,7 +437,7 @@ export default function RoomManagement({
                 )}
               </div>
               <p className="text-xs text-slate-500 mt-1">
-                {item.co_so} · {item.toa_nha} · {item.suc_chua} chỗ
+                {item.co_so === "CoSo1" ? "Cơ sở 1" : "Cơ sở 2"} · {item.toa_nha} · {item.suc_chua} chỗ
               </p>
               {item.trang_thai === "BaoTri" && item.bao_tri_tu_ngay && (
                 <p className="text-[10px] text-rose-600 mt-1 font-mono">
@@ -462,7 +448,7 @@ export default function RoomManagement({
           ))}
         </div>
 
-        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
+        {room && <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
           <div className="flex justify-between items-start gap-3">
             <div>
               <div className="flex items-center gap-2">
@@ -480,7 +466,7 @@ export default function RoomManagement({
                 )}
               </div>
               <p className="text-sm text-slate-500 mt-0.5">
-                {room?.toa_nha} · Tầng {room?.vi_tri_tang} · {room?.co_so === "CoSo1" ? "Cơ sở 1 (Thủ Đức)" : "Cơ sở 2"}
+                {[room.toa_nha, room.vi_tri_tang != null ? `Tầng ${room.vi_tri_tang}` : null, room.co_so === "CoSo1" ? "Cơ sở 1 (Thủ Đức)" : "Cơ sở 2"].filter(Boolean).join(" · ")}
               </p>
             </div>
             {!readOnly && (
@@ -537,6 +523,7 @@ export default function RoomManagement({
           </div>
 
           {/* UC-ROOM-02: Dynamic Gantt & Room Schedule Timeline */}
+          <p className="mt-4 text-sm text-slate-600">Thiết bị: {Object.entries(room.thiet_bi).filter(([, value]) => typeof value === "boolean").map(([key, value]) => `${({ may_chieu: "Máy chiếu", am_thanh: "Âm thanh", wifi: "Wi-Fi" })[key]}: ${value ? "Có" : "Không"}`).join(", ") || "Chưa có thiết bị được xác nhận"}</p>
           <div className="mt-6 pt-6 border-t border-slate-100">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
               <div>
@@ -573,16 +560,16 @@ export default function RoomManagement({
             {/* Timeline Legend */}
             <div className="flex items-center gap-3 text-[11px] font-medium text-slate-600 mb-3 flex-wrap">
               <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-indigo-600" /> Confirmed
+                <span className="w-2.5 h-2.5 rounded-full bg-indigo-600" /> Đã xác nhận
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-cyan-600" /> Soft Hold
+                <span className="w-2.5 h-2.5 rounded-full bg-cyan-600" /> Giữ chỗ tạm (chờ duyệt)
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-full bg-rose-600" /> Bảo trì
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-400" /> Buffer 15m
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-400" /> Đệm an toàn 15 phút
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Trống
@@ -603,7 +590,9 @@ export default function RoomManagement({
 
               {/* Dynamic Gantt Bar Track */}
               <div className="relative h-12 w-full bg-slate-200/70 rounded-xl overflow-hidden mt-3 flex items-center text-xs">
-                {loadingSchedule ? (
+                {scheduleError ? (
+                  <div role="alert" className="w-full text-center text-xs text-rose-700">{scheduleError} <button onClick={() => setScheduleRevision(v => v + 1)}>Thử lại</button></div>
+                ) : !scheduleReady ? (
                   <div className="w-full text-center text-xs text-slate-500 font-medium animate-pulse">
                     Đang tải lịch phòng...
                   </div>
@@ -671,9 +660,9 @@ export default function RoomManagement({
 
               {/* Dynamic Details list */}
               <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                {timelineEvents.length === 0 ? (
+                {!scheduleReady ? <p className="text-xs text-slate-500">Chưa có lịch được xác minh cho phòng và ngày đang chọn.</p> : timelineEvents.length === 0 ? (
                   <div className="sm:col-span-3 p-4 rounded-xl bg-white border border-slate-200 text-center text-slate-500">
-                    Không có lịch đặt phòng hoặc bảo trì nào trong ngày <b>{selectedDate}</b>. Phòng hoàn toàn khả dụng.
+                    Không có lịch đặt phòng hoặc bảo trì nào trong ngày <b>{selectedDate}</b>. Lịch ngày rỗng chưa xác nhận khả dụng cho một yêu cầu đặt phòng cụ thể.
                   </div>
                 ) : (
                   timelineEvents.map((ev, idx) => (
@@ -691,7 +680,7 @@ export default function RoomManagement({
                               : "bg-cyan-50 text-cyan-700 border border-cyan-100"
                           }`}
                         >
-                          {ev.type}
+                          {ev.type === "CONFIRMED" ? "Đã xác nhận" : ev.type === "PENDING_HOLD" ? "Giữ chỗ tạm" : "Bảo trì"}
                         </span>
                       </div>
                       <p className="font-semibold text-slate-800 mt-1 truncate" title={ev.title}>
@@ -708,26 +697,13 @@ export default function RoomManagement({
                 )}
               </div>
 
-              {/* Dynamic Conflict Status Bar */}
-              {conflictInfo ? (
-                <div className="mt-3 p-2.5 rounded-xl bg-rose-50 border border-rose-200 flex items-center gap-2 text-xs text-rose-800">
-                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                  <span>
-                    <b>Cảnh báo xung đột lịch:</b> {conflictInfo}
-                  </span>
-                </div>
-              ) : (
-                <div className="mt-3 p-2.5 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center gap-2 text-xs text-emerald-800">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>
-                    <b>Kiểm tra xung đột tự động:</b> Không phát hiện trùng lịch. Toàn bộ khoảng cách giữa các ca đều thỏa mãn quy tắc bắt buộc <b>Buffer ≥ 15 phút</b>.
-                  </span>
-                </div>
-              )}
+              {scheduleReady && conflictInfo && <p className="mt-3 text-xs text-rose-700">Cảnh báo xung đột lịch: {conflictInfo}</p>}
+              {scheduleReady && <p className="mt-3 text-xs text-slate-600">Lịch tham khảo có đệm an toàn 15 phút. Khi gửi đề xuất, hệ thống kiểm tra lại khả dụng theo phòng và khung giờ cụ thể.</p>}
+
             </div>
           </div>
-        </div>
-      </div>
+        </div>}
+      </div>}
     </div>
   )
 

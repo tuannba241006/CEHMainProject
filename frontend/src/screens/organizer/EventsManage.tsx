@@ -49,6 +49,9 @@ const LIFECYCLE_BADGE: Record<string, { label: string; bg: string; text: string 
 function getEventBadge(event: LiveEvent, computed: EventStatus) {
   const raw = (event.trang_thai || "").toUpperCase()
   if (raw && LIFECYCLE_BADGE[raw]) {
+    if (raw === "PUBLISHED" && computed === "closed") {
+      return { label: "Đã công bố · Đã đóng đăng ký", bg: "#f1f5f9", text: "#475569" }
+    }
     if (raw === "PUBLISHED" && computed === "full") {
       return { label: "Hết chỗ", bg: "#fee2e2", text: "#b91c1c" }
     }
@@ -1485,7 +1488,8 @@ function approvalLabel(
 ) {
   const labels: Record<import("../../context/AppContext").ApprovalStatus, string> =
     {
-      draft: "Bản nháp",
+      cancelled: "Đã hủy",
+    draft: "Bản nháp",
       faculty_pending: "Chờ khoa duyệt",
       faculty_revision: "Khoa yêu cầu bổ sung",
       faculty_rejected: "Khoa từ chối",

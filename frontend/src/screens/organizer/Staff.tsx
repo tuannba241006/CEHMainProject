@@ -1,13 +1,13 @@
-import { useState, useMemo, useEffect } from "react"
-import { STAFF_LIST } from "../../data/mock"
+import { useState, useEffect, useRef } from "react"
+import Modal from "../../components/Modal"
+import { formatVietnamDateTime } from "../../utils/date"
 import { OrgLayout } from "./OrgLayout"
 import { useUser } from "../../context/UserContext"
-import { useApp } from "../../context/AppContext"
 import { useToast } from "../../components/Toast"
 import { eventsService } from "../../api/services/events.service"
 import { attendanceService } from "../../api/services/attendance.service"
-import { getApiErrorMessage, isAuthError } from "../../api/errors"
-import type { EventCard } from "../../data/contract"
+import { getApiErrorMessage } from "../../api/errors"
+import type { EventCard, StaffAssignment } from "../../data/contract"
 import { Camera, AlertTriangle, UserCheck, Users } from "lucide-react"
 
 interface Props {
@@ -15,209 +15,120 @@ interface Props {
   onLogout: () => void
 }
 
-const ACCOUNT_STATUS = {
-  active: { bg: "#dcfce7", text: "#15803d", label: "Đang hoạt động" },
-  inactive: { bg: "#fef9c3", text: "#a16207", label: "Chưa kích hoạt" },
-  locked: { bg: "#fee2e2", text: "#b91c1c", label: "Đã khóa" },
+interface StaffRow {
+  id: string; userId: number; name: string; studentId: string; assignedEvent: string
+  permission: string; accountStatus: "assigned"; lastActive: string
 }
+const ACCOUNT_STATUS = { assigned: { bg: "#dcfce7", text: "#15803d", label: "Đã phân công" } }
 
 export default function Staff({ onNavigate, onLogout }: Props) {
   const { user, role } = useUser()
-  const { events } = useApp()
   const { showToast } = useToast()
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [apiEvents, setApiEvents] = useState<EventCard[]>([])
-  const [staffItems, setStaffItems] = useState<typeof STAFF_LIST>([])
+  const [staffItems, setStaffItems] = useState<StaffRow[]>([])
   const [selectedEventId, setSelectedEventId] = useState<number | string>("")
   const [newStaffMssv, setNewStaffMssv] = useState("")
-  const [newStaffName, setNewStaffName] = useState("")
+  const [eventSearch, setEventSearch] = useState("")
   const [submittingStaff, setSubmittingStaff] = useState(false)
+  const [showModal, setShowModal] = useState(false)
+  const [revision, setRevision] = useState(0)
+  const mutationInFlight = useRef(false)
 
   useEffect(() => {
-    let cancelled = false
+    let active = true
     setLoading(true)
     setError(null)
-    eventsService
-      .getEvents()
-      .then((res) => {
-        if (!cancelled && res.data && Array.isArray(res.data)) {
-          setApiEvents(res.data)
-          if (res.data.length > 0 && !selectedEventId) {
-            setSelectedEventId(res.data[0].ma_su_kien)
-          }
-        }
-      })
-      .catch((err) => {
-        if (isAuthError(err)) return
-        if (!cancelled) setError(getApiErrorMessage(err))
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
+    setApiEvents([])
+    setSelectedEventId("")
+    async function loadEvents() {
+      const rows: EventCard[] = []
+      let lastPage = 1
+      for (let page = 1; page <= lastPage; page++) {
+        const res = await eventsService.organizerList({ vai_tro_don_vi: "HOST", page, limit: 100 })
+        rows.push(...res.data)
+        lastPage = res.meta?.last_page ?? 1
+        if (!active) return
+      }
+      setApiEvents(rows)
+      setSelectedEventId(rows[0]?.ma_su_kien ?? "")
     }
-  }, [])
+    void loadEvents().catch((err: unknown) => { if (active) setError(getApiErrorMessage(err)) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [user.ma_tai_khoan, role])
 
   useEffect(() => {
-    if (!selectedEventId) {
-      setStaffItems([])
-      return
+    let active = true
+    setStaffItems([])
+    if (!selectedEventId) return
+    setLoading(true)
+    setError(null)
+    async function loadStaff() {
+      const rows: StaffAssignment[] = []
+      let lastPage = 1
+      for (let page = 1; page <= lastPage; page++) {
+        const res = await attendanceService.staff(selectedEventId, { page, limit: 100 })
+        rows.push(...res.data)
+        lastPage = res.meta?.last_page ?? 1
+        if (!active) return
+      }
+      setStaffItems(rows.map(item => ({
+        id: String(item.id), userId: item.ma_tai_khoan,
+        name: item.ho_ten || "Chưa có họ tên", studentId: item.mssv || "",
+        assignedEvent: apiEvents.find(e => e.ma_su_kien === item.ma_su_kien)?.ten_su_kien || "Chưa có tên sự kiện",
+        permission: "Soát vé vào / ra", accountStatus: "assigned" as const,
+        lastActive: formatVietnamDateTime(item.thoi_gian_phan_cong),
+      })))
     }
-    attendanceService
-      .staff(selectedEventId)
-      .then((res) => {
-        if (res.data && Array.isArray(res.data)) {
-          const mapped = res.data.map((item, idx) => ({
-            id: `STF-${item.id || idx + 1}`,
-            name: `Cộng tác viên ${item.ma_tai_khoan}`,
-            email: `staff${item.ma_tai_khoan}@gm.uit.edu.vn`,
-            assignedEvent:
-              apiEvents.find((e) => e.ma_su_kien === item.ma_su_kien)?.ten_su_kien ||
-              "Sự kiện điểm danh",
-            permission: "Điểm danh (Kiosk/Staff Scanner)",
-            accountStatus: "active" as const,
-            lastActive: "Vừa xong",
-            userId: item.ma_tai_khoan,
-          }))
-          setStaffItems(mapped)
-        } else {
-          setStaffItems([])
-        }
-      })
-      .catch(() => {
-        setStaffItems([])
-      })
-  }, [selectedEventId, apiEvents])
-
-  const [showModal, setShowModal] = useState(false)
-  const [activationModal, setActivationModal] = useState(false)
-  const [token, setToken] = useState("")
-
-  function generateToken() {
-    const t =
-      "CEH-STAFF-" +
-      Math.random().toString(36).slice(2, 6).toUpperCase() +
-      "-" +
-      Math.random().toString(36).slice(2, 6).toUpperCase()
-    setToken(t)
-    setActivationModal(true)
-    setShowModal(false)
-  }
+    void loadStaff().catch((err: unknown) => { if (active) setError(getApiErrorMessage(err)) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [selectedEventId, apiEvents, revision])
 
   async function handleAssignStaff() {
-    if (!newStaffMssv.trim()) {
-      showToast("Vui lòng nhập MSSV sinh viên cần phân công.", "error")
+    if (mutationInFlight.current || !selectedEventId || !/^\d{8}$/.test(newStaffMssv.trim())) {
+      if (!mutationInFlight.current) showToast("Vui lòng chọn sự kiện và nhập MSSV 8 chữ số.", "error")
       return
     }
-    const targetEvent = Number(selectedEventId) || 101
+    mutationInFlight.current = true
     setSubmittingStaff(true)
     try {
-      const res = await attendanceService.assignStaff(targetEvent, [newStaffMssv.trim()])
-      const data = res.data as any
-      if (data?.loi && Array.isArray(data.loi) && data.loi.length > 0) {
-        showToast(
-          data.loi[0].ly_do || "MSSV không tồn tại hoặc không thuộc vai trò SinhVien",
-          "error",
-        )
+      const res = await attendanceService.assignStaff(selectedEventId, [newStaffMssv.trim()])
+      if (res.data.loi.length) {
+        showToast(res.data.loi[0].ly_do, "error")
         return
       }
-      showToast(
-        `Đã phân công quyền Staff thành công cho MSSV ${newStaffMssv.trim()}!`,
-        "success",
-      )
-      const assignedItem = data?.da_phan_cong?.[0]
-      setStaffItems((prev) => [
-        {
-          id: `STF-${assignedItem?.id || Date.now()}`,
-          name: assignedItem?.ho_ten || newStaffName.trim() || `Sinh viên ${newStaffMssv.trim()}`,
-          email: `${newStaffMssv.trim()}@gm.uit.edu.vn`,
-          assignedEvent:
-            apiEvents.find((e) => e.ma_su_kien === targetEvent)?.ten_su_kien ||
-            "Sự kiện điểm danh",
-          permission: "Điểm danh (Kiosk/Staff Scanner)",
-          accountStatus: "active" as const,
-          lastActive: "Vừa xong",
-          userId: assignedItem?.ma_tai_khoan || Number(newStaffMssv.trim()),
-        },
-        ...prev,
-      ])
-      generateToken()
+      showToast("Đã phân công quyền soát vé cho sinh viên.", "success")
+      setShowModal(false)
+      setNewStaffMssv("")
+      setRevision(v => v + 1)
     } catch (err) {
       showToast(getApiErrorMessage(err), "error")
+      setRevision(v => v + 1)
     } finally {
+      mutationInFlight.current = false
       setSubmittingStaff(false)
     }
   }
 
-  async function handleRevokeStaff(staffId: string, userId?: number) {
-    const targetEvent = Number(selectedEventId) || 101
+  async function handleRevokeStaff(_staffId: string, userId?: number) {
+    if (!selectedEventId || !userId || mutationInFlight.current) return
+    mutationInFlight.current = true
     try {
-      if (userId) {
-        await attendanceService.revokeStaff(targetEvent, userId)
-      }
-      setStaffItems((prev) => prev.filter((s) => s.id !== staffId))
-      showToast("Đã thu hồi quyền nhân viên soát vé thành công.", "success")
+      await attendanceService.revokeStaff(selectedEventId, userId)
+      showToast("Đã thu hồi quyền nhân viên soát vé.", "success")
     } catch (err) {
       showToast(getApiErrorMessage(err), "error")
+    } finally {
+      mutationInFlight.current = false
+      setRevision(v => v + 1)
     }
   }
 
-  // Data scoping cô lập tuyệt đối: Bất kỳ đơn vị nào (kể cả P.CTSV hay CLB/Khoa)
-  // CHỈ xem và quản lý nhân sự thuộc sự kiện của đơn vị mình, không nhìn thấy nhau!
-  const scopedStaff = useMemo(() => {
-    const isPctsAdmin = role === "admin" || role === "student_affairs"
-    const userEmail = (user.email || "").toLowerCase()
-    const rawUnit =
-      user.don_vi?.ten_don_vi ||
-      user.faculty ||
-      user.khoa ||
-      (userEmail.includes("webdev") ? "webdev" : "") ||
-      (userEmail.includes("is@") || userEmail.includes(".is@") ? "thông tin" : "") ||
-      (user.name && user.name.includes("CLB") ? user.name : "") ||
-      ""
-    const targetUnitKeyword = isPctsAdmin
-      ? "sinh viên"
-      : rawUnit.toLowerCase().trim()
-
-    const filtered = staffItems.filter((s) => {
-      const matchingEvent =
-        events.find((e) => (e.title || e.ten_su_kien) === s.assignedEvent) ||
-        apiEvents.find((e) => e.ten_su_kien === s.assignedEvent)
-      if (matchingEvent) {
-        const liveHost =
-          "don_vi_host" in matchingEvent &&
-          matchingEvent.don_vi_host &&
-          typeof matchingEvent.don_vi_host === "object"
-            ? (matchingEvent.don_vi_host as { ten_don_vi?: string }).ten_don_vi
-            : undefined
-        const host = (
-          ("organizer" in matchingEvent ? (matchingEvent.organizer as string) : "") ||
-          matchingEvent.ten_don_vi_host ||
-          liveHost ||
-          ""
-        ).toLowerCase()
-        return (
-          host.includes(targetUnitKeyword) ||
-          (targetUnitKeyword.includes("webdev") && (host.includes("webdev") || host.includes("devops") || host.includes("ai")))
-        )
-      }
-      if (isPctsAdmin) {
-        return (
-          s.assignedEvent.toLowerCase().includes("nghề nghiệp") ||
-          s.assignedEvent.toLowerCase().includes("lãnh đạo") ||
-          s.id === "STF01"
-        )
-      }
-      return (
-        s.assignedEvent.toLowerCase().includes(targetUnitKeyword) ||
-        (targetUnitKeyword.includes("webdev") && s.assignedEvent.includes("DevOps"))
-      )
-    })
-
-    return filtered.length > 0 ? filtered : staffItems
-  }, [role, user, events, apiEvents, staffItems])
+  const scopedStaff = staffItems
+  const selectableEvents = apiEvents.filter(e => !eventSearch.trim() || e.ten_su_kien.toLocaleLowerCase("vi").includes(eventSearch.trim().toLocaleLowerCase("vi")))
 
   return (
     <OrgLayout current="org-staff" onNavigate={onNavigate} onLogout={onLogout}>
@@ -246,6 +157,7 @@ export default function Staff({ onNavigate, onLogout }: Props) {
               <span>Mở máy quét soát vé (Camera)</span>
             </button>
             <button
+              disabled={loading || apiEvents.length === 0 || Boolean(error)}
               onClick={() => setShowModal(true)}
               className="flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm text-white"
               style={{ background: "#4f46e5" }}
@@ -268,8 +180,16 @@ export default function Staff({ onNavigate, onLogout }: Props) {
           </div>
         </div>
 
+        <div className="mb-4 grid gap-3 sm:grid-cols-2">
+          <label className="text-sm">Tìm sự kiện<input value={eventSearch} onChange={e => setEventSearch(e.target.value)} className="mt-1 w-full rounded-xl border bg-white p-3" /></label>
+          <label className="text-sm">Sự kiện đang quản lý<select value={selectedEventId} disabled={submittingStaff} onChange={e => setSelectedEventId(Number(e.target.value))} className="mt-1 w-full rounded-xl border bg-white p-3">
+            <option value="">Chọn sự kiện</option>
+            {selectableEvents.map(e => <option key={e.ma_su_kien} value={e.ma_su_kien}>{e.ten_su_kien}</option>)}
+          </select></label>
+        </div>
+        {!loading && apiEvents.length === 0 && !error && <p className="mb-4 text-sm">Không có sự kiện thuộc quyền phân công.</p>}
         {error && (
-          <div className="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-2xl flex items-center gap-2.5 text-sm">
+          <div role="alert" className="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-2xl flex items-center gap-2.5 text-sm">
             <AlertTriangle className="w-5 h-5 text-red-600 shrink-0" />
             <span>{error}</span>
           </div>
@@ -290,7 +210,7 @@ export default function Staff({ onNavigate, onLogout }: Props) {
               >
                 {[
                   "Nhân viên",
-                  "Email",
+                  "MSSV",
                   "Sự kiện phụ trách",
                   "Quyền",
                   "Trạng thái",
@@ -369,7 +289,7 @@ export default function Staff({ onNavigate, onLogout }: Props) {
                       className="px-4 py-4 text-xs"
                       style={{ color: "#64748b" }}
                     >
-                      {s.email}
+                      {s.studentId || "Chưa có MSSV"}
                     </td>
                     <td
                       className="px-4 py-4 text-xs"
@@ -489,7 +409,7 @@ export default function Staff({ onNavigate, onLogout }: Props) {
                         {s.name}
                       </p>
                       <p className="text-xs" style={{ color: "#94a3b8" }}>
-                        {s.email}
+                        {s.studentId || "Chưa có MSSV"}
                       </p>
                     </div>
                   </div>
@@ -509,227 +429,28 @@ export default function Staff({ onNavigate, onLogout }: Props) {
         </div>
       </div>
 
-      {/* Add staff modal */}
-      {showModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center px-4"
-          style={{ background: "rgba(0,0,0,0.5)" }}
-        >
-          <div className="bg-white rounded-2xl w-full max-w-md p-6">
-            <div className="flex justify-between items-center mb-5">
-              <h2
-                className="font-display font-bold text-lg"
-                style={{ color: "#1a1a2e" }}
-              >
-                Thêm nhân viên
-              </h2>
-              <button onClick={() => setShowModal(false)}>
-                <svg
-                  className="w-5 h-5"
-                  style={{ color: "#94a3b8" }}
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M6 18 18 6M6 6l12 12"
-                  />
-                </svg>
-              </button>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <label
-                  className="block text-sm font-medium mb-1.5"
-                  style={{ color: "#475569" }}
-                >
-                  MSSV Sinh viên được phân công *
-                </label>
-                <input
-                  type="text"
-                  placeholder="Ví dụ: 22521999"
-                  value={newStaffMssv}
-                  onChange={(e) => setNewStaffMssv(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl border text-sm outline-none"
-                  style={{ borderColor: "#e2e8f0" }}
-                />
-              </div>
-              <div>
-                <label
-                  className="block text-sm font-medium mb-1.5"
-                  style={{ color: "#475569" }}
-                >
-                  Họ và tên nhân viên (tùy chọn)
-                </label>
-                <input
-                  type="text"
-                  placeholder="Ví dụ: Trần Minh Phúc"
-                  value={newStaffName}
-                  onChange={(e) => setNewStaffName(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl border text-sm outline-none"
-                  style={{ borderColor: "#e2e8f0" }}
-                />
-              </div>
-              <div>
-                <label
-                  className="block text-sm font-medium mb-1.5"
-                  style={{ color: "#475569" }}
-                >
-                  Sự kiện được phân công *
-                </label>
-                <select
-                  value={selectedEventId}
-                  onChange={(e) => setSelectedEventId(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl border text-sm outline-none"
-                  style={{ borderColor: "#e2e8f0" }}
-                >
-                  {apiEvents.map((e) => (
-                    <option key={e.ma_su_kien} value={e.ma_su_kien}>
-                      {e.ten_su_kien}
-                    </option>
-                  ))}
-                  {apiEvents.length === 0 && (
-                    <option value={101}>Ngày hội nghề nghiệp AI</option>
-                  )}
-                </select>
-              </div>
-              <div>
-                <label
-                  className="block text-sm font-medium mb-1.5"
-                  style={{ color: "#475569" }}
-                >
-                  Quyền truy cập
-                </label>
-                <select
-                  className="w-full px-3 py-2.5 rounded-xl border text-sm outline-none"
-                  style={{ borderColor: "#e2e8f0" }}
-                >
-                  <option>Điểm danh (Kiosk & Scanner)</option>
-                  <option>Điểm danh + Xem báo cáo</option>
-                </select>
-              </div>
-            </div>
-            <div className="flex gap-3 mt-5">
-              <button
-                onClick={() => setShowModal(false)}
-                className="flex-1 py-2.5 rounded-xl text-sm font-medium border"
-                style={{ borderColor: "#e2e8f0", color: "#475569" }}
-              >
-                Hủy bỏ
-              </button>
-              <button
-                onClick={handleAssignStaff}
-                disabled={submittingStaff}
-                className="flex-1 py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-50"
-                style={{ background: "#4f46e5" }}
-              >
-                {submittingStaff ? "Đang phân công..." : "Phân công quyền Staff"}
-              </button>
-            </div>
-          </div>
+      <Modal open={showModal} title="Thêm nhân viên" onClose={() => { if (!submittingStaff) setShowModal(false) }}>
+        <button aria-label="Đóng" disabled={submittingStaff} onClick={() => setShowModal(false)} className="absolute right-6 top-5 rounded-lg px-2 py-1">×</button>
+        <label className="block text-sm font-medium">
+          MSSV Sinh viên được phân công *
+          <input value={newStaffMssv} onChange={e => setNewStaffMssv(e.target.value)} inputMode="numeric" maxLength={8}
+            className="mt-2 w-full rounded-xl border p-3" placeholder="MSSV 8 chữ số" />
+        </label>
+        <label className="mt-3 block text-sm font-medium">
+          Sự kiện được phân công *
+          <select value={selectedEventId} onChange={e => setSelectedEventId(Number(e.target.value))} className="mt-2 w-full rounded-xl border p-3">
+            <option value="">Chọn sự kiện thuộc quyền phân công</option>
+            {apiEvents.map(e => <option key={e.ma_su_kien} value={e.ma_su_kien}>{e.ten_su_kien}</option>)}
+          </select>
+        </label>
+        <p className="mt-3 text-xs text-slate-500">Sinh viên dùng tài khoản hiện có để soát vé vào / ra cho sự kiện được phân công.</p>
+        <div className="mt-5 flex gap-3">
+          <button disabled={submittingStaff} onClick={() => setShowModal(false)} className="flex-1 rounded-xl border p-3">Hủy bỏ</button>
+          <button onClick={() => void handleAssignStaff()} disabled={submittingStaff || !selectedEventId || !/^\d{8}$/.test(newStaffMssv.trim())}
+            className="flex-1 rounded-xl bg-indigo-600 p-3 text-white disabled:opacity-50">{submittingStaff ? "Đang phân công..." : "Phân công quyền Staff"}</button>
         </div>
-      )}
-
-      {/* Activation code modal */}
-      {activationModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center px-4"
-          style={{ background: "rgba(0,0,0,0.5)" }}
-        >
-          <div className="bg-white rounded-2xl w-full max-w-md p-6">
-            <div className="flex justify-between items-center mb-4">
-              <h2
-                className="font-display font-bold text-lg"
-                style={{ color: "#1a1a2e" }}
-              >
-                Mã kích hoạt nhân viên
-              </h2>
-              <button onClick={() => setActivationModal(false)}>
-                <svg
-                  className="w-5 h-5"
-                  style={{ color: "#94a3b8" }}
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M6 18 18 6M6 6l12 12"
-                  />
-                </svg>
-              </button>
-            </div>
-            <div
-              className="rounded-2xl p-5 text-center mb-4"
-              style={{ background: "#f0fdf4", border: "1px solid #bbf7d0" }}
-            >
-              <p className="text-xs mb-2" style={{ color: "#64748b" }}>
-                Mã kích hoạt
-              </p>
-              <p
-                className="font-bold text-xl tracking-widest mb-2"
-                style={{ fontFamily: "var(--font-mono)", color: "#059669" }}
-              >
-                {token}
-              </p>
-              <p className="text-xs" style={{ color: "#94a3b8" }}>
-                Hết hạn sau 24 giờ
-              </p>
-            </div>
-            <p className="text-sm mb-5" style={{ color: "#64748b" }}>
-              Nhân viên sử dụng mã này để kích hoạt tài khoản điểm danh.
-            </p>
-            <div className="flex gap-3">
-              <button
-                onClick={() => navigator.clipboard.writeText(token)}
-                className="flex-1 py-2.5 rounded-xl text-sm font-medium border"
-                style={{ borderColor: "#e2e8f0", color: "#475569" }}
-              >
-                Sao chép mã
-              </button>
-              <button
-                className="flex-1 py-2.5 rounded-xl text-sm font-semibold text-white"
-                style={{ background: "#4f46e5" }}
-                onClick={() => setActivationModal(false)}
-              >
-                Gửi mã kích hoạt
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      </Modal>
     </OrgLayout>
   )
 }
 
-function Field({
-  label,
-  placeholder,
-  type = "text",
-}: {
-  label: string
-  placeholder: string
-  type?: string
-}) {
-  return (
-    <div>
-      <label
-        className="block text-sm font-medium mb-1.5"
-        style={{ color: "#475569" }}
-      >
-        {label}
-      </label>
-      <input
-        type={type}
-        placeholder={placeholder}
-        className="w-full px-3 py-2.5 rounded-xl border text-sm outline-none"
-        style={{ borderColor: "#e2e8f0" }}
-      />
-    </div>
-  )
-}

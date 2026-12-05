@@ -77,7 +77,7 @@ const NAV_ITEMS = [
   },
   {
     id: "org-scanner",
-    label: "Máy quét soát vé (Camera)",
+    label: "Máy quét soát vé",
     icon: (
       <path
         strokeLinecap="round"

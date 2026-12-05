@@ -1,3 +1,6 @@
+import { formatVietnamDateTime } from "../../utils/date"
+import SurveyQualityReport from "../../components/SurveyQualityReport"
+import DrlLockButton from "../../components/DrlLockButton"
 import { useState, useMemo, useEffect } from "react"
 import { useSearchParams } from "react-router"
 import { OrgLayout } from "./OrgLayout"
@@ -113,6 +116,7 @@ async function fetchAllPages<T>(
 }
 
 function useApiParticipants(eventId: string | null) {
+  const [revision, setRevision] = useState(0)
   const [events, setEvents] = useState<EventCard[]>([])
   const [eventError, setEventError] = useState("")
   const [eventsLoading, setEventsLoading] = useState(true)
@@ -170,7 +174,7 @@ function useApiParticipants(eventId: string | null) {
     return () => {
       active = false
     }
-  }, [eventId])
+  }, [eventId, revision])
 
   function applyOverride(result: ManualOverrideResult) {
     if (!result.success || !result.data) return
@@ -200,6 +204,7 @@ function useApiParticipants(eventId: string | null) {
     eventError,
     selected: selected?.id === eventId ? selected : null,
     applyOverride,
+    reload: () => setRevision(value => value + 1),
   }
 }
 
@@ -213,7 +218,6 @@ export default function Participants({ onNavigate, onLogout }: Props) {
     suspendPermission,
     reactivatePermission,
     attendanceRecords,
-    surveyResponses,
     submitAttendanceResults,
     adjustAttendance,
     certificates,
@@ -304,7 +308,7 @@ export default function Participants({ onNavigate, onLogout }: Props) {
         date: event.thoi_gian_bat_dau.slice(0, 10),
         time: event.thoi_gian_bat_dau.slice(11, 16),
         endTime: event.thoi_gian_ket_thuc.slice(11, 16),
-        location: `${event.ten_phong} (${event.co_so})`,
+        location: `${event.ten_phong} (${event.co_so === "CoSo1" ? "Cơ sở 1" : "Cơ sở 2"})`,
         room: event.ten_phong,
         capacity: event.so_luong_toi_da ?? 100,
         registered:
@@ -731,6 +735,7 @@ export default function Participants({ onNavigate, onLogout }: Props) {
             {activeTab === "checkin" && <CheckinView participants={participants} />}
             {activeTab === "reconciliation" && (
               <ReconciliationView
+                onLocked={remote.reload}
                 eventId={selectedEventId}
                 rows={attendanceRecords.filter(
                   (row) => row.eventId === selectedEventId,
@@ -740,12 +745,7 @@ export default function Participants({ onNavigate, onLogout }: Props) {
               />
             )}
             {activeTab === "survey" && (
-              <SurveyReport
-                responses={surveyResponses.filter(
-                  (response) => response.eventId === selectedEventId,
-                )}
-                registered={participants.length || 180}
-              />
+              <SurveyQualityReport eventId={selectedEventId} />
             )}
             {activeTab === "certificates" && (
               <OrganizerCertificates
@@ -773,12 +773,14 @@ export default function Participants({ onNavigate, onLogout }: Props) {
 }
 
 function ReconciliationView({
+  onLocked,
   eventId,
   rows,
   onSubmit,
   onAdjust,
 }: {
   eventId?: string | null
+  onLocked?: () => void
   rows: import("../../context/AppContext").AttendanceRecord[]
   onSubmit: () => { success: boolean; error?: string }
   onAdjust: (
@@ -883,28 +885,11 @@ function ReconciliationView({
             <Download className="w-3.5 h-3.5" />
             <span>Xuất Excel ĐRL (12 cột)</span>
           </button>
-          <button
-            onClick={async () => {
-              try {
-                if (eventId) {
-                  await drlService.lock(eventId)
-                }
-                setMessage(
-                  "Đã khóa chốt danh sách Điểm Rèn Luyện. Dữ liệu đã được niêm phong gửi về Phòng CTSV.",
-                )
-                showToast(
-                  "Đã khóa chốt danh sách Điểm Rèn Luyện thành công.",
-                  "success",
-                )
-              } catch (e) {
-                showToast(getApiErrorMessage(e), "error")
-              }
-            }}
-            className="px-3 py-2 rounded-xl bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Lock className="w-3.5 h-3.5" />
-            <span>Khóa chốt ĐRL</span>
-          </button>
+          {eventId && <DrlLockButton eventId={eventId} onLocked={() => {
+            onLocked?.()
+            setMessage("Đã khóa chốt danh sách ĐRL. Chỉ Admin có thể mở khóa để cứu xét.")
+            showToast("Đã khóa chốt danh sách ĐRL.", "success")
+          }} />}
           <button
             onClick={submit}
             className="px-4 py-2 rounded-xl bg-indigo text-white text-xs font-semibold cursor-pointer hover:bg-indigo-700"
@@ -1123,107 +1108,6 @@ function ReconciliationView({
   )
 }
 
-function SurveyReport({
-  responses,
-  registered,
-}: {
-  responses: import("../../context/AppContext").SurveyResponse[]
-  registered: number
-}) {
-  const threshold = 5
-  const average = responses.length
-    ? responses.reduce((sum, row) => sum + row.overall, 0) / responses.length
-    : 0
-  const hidden = responses.length < threshold
-  return (
-    <div>
-      <div className="rounded-2xl bg-purple-50 border border-purple-100 p-4 mb-4">
-        <p className="text-sm font-semibold text-purple-800">Báo cáo ẩn danh</p>
-        <p className="text-xs text-purple-700 mt-1">
-          Không hiển thị danh tính, MSSV, email hoặc danh sách người đã gửi.
-          Ngưỡng hiển thị tối thiểu là {threshold} phản hồi để bảo vệ tính ẩn danh của sinh viên.
-        </p>
-      </div>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
-        {[
-          ["Số phản hồi", responses.length],
-          [
-            "Tỷ lệ phản hồi",
-            `${Math.round((responses.length / registered) * 100)}%`,
-          ],
-          ["Điểm trung bình", hidden ? "Đã ẩn" : average.toFixed(1)],
-          ["Thời hạn", "17/10 · 11:30"],
-        ].map(([label, value]) => (
-          <div
-            key={label}
-            className="bg-white rounded-xl p-4 border border-slate-100"
-          >
-            <p className="font-display font-bold text-xl text-purple-700">
-              {value}
-            </p>
-            <p className="text-xs text-slate-400 mt-1">{label}</p>
-          </div>
-        ))}
-      </div>
-      {hidden ? (
-        <div className="bg-white rounded-2xl p-10 text-center border border-slate-100">
-          <p className="font-medium text-slate-500">
-            Báo cáo chi tiết đang được ẩn
-          </p>
-          <p className="text-sm text-slate-400 mt-1">
-            Cần ít nhất {threshold} phản hồi để giảm nguy cơ suy ra danh tính.
-          </p>
-        </div>
-      ) : (
-        <div className="grid lg:grid-cols-2 gap-4">
-          <div className="bg-white rounded-2xl p-5 border border-slate-100">
-            <h3 className="font-semibold text-navy mb-4">
-              Phân bố hài lòng chung
-            </h3>
-            {[5, 4, 3, 2, 1].map((score) => {
-              const count = responses.filter(
-                (row) => row.overall === score,
-              ).length
-              return (
-                <div key={score} className="flex items-center gap-3 mb-2">
-                  <span className="text-xs w-8 flex items-center gap-1">
-                    {score} <Star className="w-3 h-3 fill-amber-400 text-amber-500 inline" />
-                  </span>
-                  <div className="flex-1 h-2 bg-slate-100 rounded-full">
-                    <div
-                      className="h-full bg-purple-500 rounded-full"
-                      style={{
-                        width: `${
-                          responses.length
-                            ? (count / responses.length) * 100
-                            : 0
-                        }%`,
-                      }}
-                    />
-                  </div>
-                  <span className="text-xs text-slate-400 w-5">{count}</span>
-                </div>
-              )
-            })}
-          </div>
-          <div className="bg-white rounded-2xl p-5 border border-slate-100">
-            <h3 className="font-semibold text-navy mb-4">Góp ý cải thiện</h3>
-            <div className="space-y-2">
-              {responses.map((row) => (
-                <p
-                  key={row.id}
-                  className="p-3 rounded-xl bg-slate-50 text-sm text-slate-600"
-                >
-                  “{row.improvement}”
-                </p>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
 
 function OrganizerCertificates({
   certificates,
@@ -1652,7 +1536,7 @@ function ParticipantsList({
                       {t.faculty}
                     </td>
                     <td className="px-4 py-3.5 text-xs font-mono text-slate-400 whitespace-nowrap">
-                      {t.registeredAt || "—"}
+                      {formatVietnamDateTime(t.registeredAt)}
                     </td>
 
                     {/* Status Badge */}
@@ -1877,7 +1761,7 @@ function ParticipantsList({
                   </span>
                   <p className="text-xs font-semibold text-slate-600">
                     Hiện tại:{" "}
-                    {overrideTicket.trang_thai || overrideTicket.status}
+                    {overrideTicket.trang_thai === "DaCheckIn" ? "Đã vào" : overrideTicket.trang_thai === "DaCheckOut" ? "Đã ra" : overrideTicket.trang_thai === "DaHuy" ? "Đã hủy" : "Đã đăng ký"}
                   </p>
                 </div>
               </div>
@@ -2197,7 +2081,7 @@ function CheckinView({ participants }: { participants: CheckinParticipantItem[] 
                         color: "#059669",
                       }}
                     >
-                      {p.checkinTime || "—"}
+                      {formatVietnamDateTime(p.checkinTime)}
                     </td>
                   </tr>
                 ))}

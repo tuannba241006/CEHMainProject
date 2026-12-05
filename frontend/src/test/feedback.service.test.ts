@@ -23,14 +23,14 @@ describe("FeedbackService Unit Tests (frontend/src/api/services/feedback.service
 
     const spy = vi.spyOn(api, "post").mockResolvedValue({
       success: true,
-      data: { thanh_cong: true },
+      data: { ma_dang_ky: 101, da_feedback: true },
     })
 
     const res = await feedbackService.submit(101, payload)
 
     expect(spy).toHaveBeenCalledWith("/events/101/feedback", payload)
     expect(res.success).toBe(true)
-    expect(res.data.thanh_cong).toBe(true)
+    expect(res.data.da_feedback).toBe(true)
   })
 
   /**

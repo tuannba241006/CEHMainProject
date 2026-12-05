@@ -5,7 +5,11 @@ namespace App\Services;
 use App\Exceptions\BusinessException;
 use App\Models\ChungNhan;
 use App\Models\DangKy;
-use Carbon\Carbon;
+use App\Models\SuKien;
+use Dompdf\Dompdf;
+use Dompdf\Options;
+use Endroid\QrCode\QrCode;
+use Endroid\QrCode\Writer\SvgWriter;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 
@@ -63,65 +67,71 @@ class CertificateService
      */
     public function issueOrGetCertificate(int $ticketId, int $userId): array
     {
-        $ticket = DangKy::with('suKien.donViToChuc', 'taiKhoan')->findOrFail($ticketId);
+        $snapshot = DangKy::findOrFail($ticketId);
 
-        if ((int) $ticket->ma_tai_khoan !== $userId) {
-            throw new BusinessException(
-                'FORBIDDEN',
-                'Bạn không có quyền thực hiện thao tác này',
-                null,
-                403
-            );
-        }
+        return DB::transaction(function () use ($snapshot, $ticketId, $userId): array {
+            SuKien::whereKey($snapshot->ma_su_kien)->lockForUpdate()->firstOrFail();
+            $ticket = DangKy::with('suKien.donViToChuc', 'taiKhoan')->whereKey($ticketId)->lockForUpdate()->firstOrFail();
 
-        if (! $ticket->du_dieu_kien_drl || (float) $ticket->ti_le_drl < 0.5) {
-            throw new BusinessException(
-                'NOT_ELIGIBLE',
-                'Bạn chưa đủ điều kiện nhận Giấy chứng nhận cho sự kiện này.',
-                null,
-                403
-            );
-        }
-
-        $existing = ChungNhan::with('dangKy.suKien.donViToChuc', 'dangKy.taiKhoan')
-            ->where('ma_dang_ky', $ticket->ma_dang_ky)
-            ->first();
-
-        if ($existing) {
-            if ($existing->da_thu_hoi) {
+            if ((int) $ticket->ma_tai_khoan !== $userId) {
                 throw new BusinessException(
-                    'CERT_REVOKED',
-                    'Giấy chứng nhận này đã bị thu hồi.',
+                    'FORBIDDEN',
+                    'Bạn không có quyền thực hiện thao tác này',
                     null,
                     403
                 );
             }
 
+            if (! $ticket->isEligibleForBenefits()) {
+                throw new BusinessException(
+                    'NOT_ELIGIBLE',
+                    'Bạn chưa đủ điều kiện nhận Giấy chứng nhận cho sự kiện này.',
+                    null,
+                    403
+                );
+            }
+
+            $existing = ChungNhan::with('dangKy.suKien.donViToChuc', 'dangKy.taiKhoan')
+                ->where('ma_dang_ky', $ticket->ma_dang_ky)
+                ->lockForUpdate()
+                ->first();
+
+            if ($existing) {
+                if ($existing->da_thu_hoi) {
+                    throw new BusinessException(
+                        'CERT_REVOKED',
+                        'Giấy chứng nhận này đã bị thu hồi.',
+                        null,
+                        403
+                    );
+                }
+
+                return [
+                    'certificate' => $existing,
+                    'created' => false,
+                ];
+            }
+
+            $hash = $this->cryptoService->signCertificate(
+                $ticket->ma_dang_ky,
+                $ticket->ma_tai_khoan,
+                $ticket->ma_su_kien
+            );
+
+            $cert = ChungNhan::create([
+                'ma_dang_ky' => $ticket->ma_dang_ky,
+                'ma_hash' => $hash,
+                'ngay_cap' => now(),
+                'da_thu_hoi' => false,
+                'thoi_gian_thu_hoi' => null,
+                'nguoi_thu_hoi' => null,
+            ]);
+
             return [
-                'certificate' => $existing,
-                'created' => false,
+                'certificate' => $cert->load('dangKy.suKien.donViToChuc', 'dangKy.taiKhoan'),
+                'created' => true,
             ];
-        }
-
-        $hash = $this->cryptoService->signCertificate(
-            $ticket->ma_dang_ky,
-            $ticket->ma_tai_khoan,
-            $ticket->ma_su_kien
-        );
-
-        $cert = ChungNhan::create([
-            'ma_dang_ky' => $ticket->ma_dang_ky,
-            'ma_hash' => $hash,
-            'ngay_cap' => now(),
-            'da_thu_hoi' => false,
-            'thoi_gian_thu_hoi' => null,
-            'nguoi_thu_hoi' => null,
-        ]);
-
-        return [
-            'certificate' => $cert->load('dangKy.suKien.donViToChuc', 'dangKy.taiKhoan'),
-            'created' => true,
-        ];
+        }, 3);
     }
 
     /**
@@ -162,6 +172,10 @@ class CertificateService
             );
         }
 
+        if (! $cert->dangKy?->isEligibleForBenefits()) {
+            throw new BusinessException('NOT_ELIGIBLE', 'Vé không còn đủ điều kiện nhận chứng nhận.', null, 403);
+        }
+
         return $cert;
     }
 
@@ -170,58 +184,36 @@ class CertificateService
      */
     public function generatePdf(ChungNhan $certificate): string
     {
-        $dangKy = $certificate->dangKy;
-        $student = $dangKy?->taiKhoan;
-        $suKien = $dangKy?->suKien;
-        $donVi = $suKien?->donViToChuc;
+        $certificate->loadMissing('dangKy.suKien.donViToChuc', 'dangKy.taiKhoan');
+        $ticket = $certificate->dangKy;
+        $event = $ticket->suKien;
+        $verifyUrl = rtrim(config('app.frontend_url'), '/').'/verify-certificate/'.$certificate->ma_hash;
+        $qr = (new SvgWriter)->write(
+            new QrCode(data: $verifyUrl, size: 300, margin: 24),
+            options: [SvgWriter::WRITER_OPTION_EXCLUDE_XML_DECLARATION => true]
+        );
+        $options = new Options([
+            'defaultFont' => 'DejaVu Sans',
+            'isRemoteEnabled' => false,
+            'isPhpEnabled' => false,
+            'isJavascriptEnabled' => false,
+            'chroot' => [base_path('vendor/dompdf/dompdf/lib/fonts')],
+            'isFontSubsettingEnabled' => true,
+        ]);
+        $pdf = new Dompdf($options);
+        $pdf->loadHtml(view('certificates.participation', [
+            'student' => $ticket->taiKhoan,
+            'event' => $event,
+            'certificate' => $certificate,
+            'result' => $ticket->participationResult(),
+            'creditRate' => (float) $ticket->ti_le_drl * 100,
+            'verifyUrl' => $verifyUrl,
+            'qrDataUri' => $qr->getDataUri(),
+        ])->render(), 'UTF-8');
+        $pdf->setPaper('A4');
+        $pdf->render();
 
-        $studentName = $student?->ho_ten ?? 'Sinh vien';
-        $mssv = $student?->mssv ?? '';
-        $eventName = $suKien?->ten_su_kien ?? 'Su kien';
-        $unitName = $donVi?->ten_don_vi ?? 'Truong Dai hoc Cong nghe Thong tin - DHQG-HCM';
-        $date = $certificate->ngay_cap ? Carbon::parse($certificate->ngay_cap)->format('d/m/Y') : date('d/m/Y');
-        $hashShort = substr($certificate->ma_hash, 0, 16).'...';
-
-        $ratePercent = ((float) ($dangKy?->ti_le_drl ?? 1.0) >= 1.0) ? '100%' : (round((float) ($dangKy?->ti_le_drl ?? 0.5) * 100).'%');
-        $appUrl = rtrim(config('app.url', 'http://localhost:5173'), '/');
-        $verifyUrl = "{$appUrl}/verify-certificate/{$certificate->ma_hash}";
-
-        $content = "BT\n/F1 18 Tf\n50 730 Td\n(TRUONG DAI HOC CONG NGHE THONG TIN - DHQG-HCM) Tj\nET\n";
-        $content .= "BT\n/F1 15 Tf\n50 680 Td\n(GIAY CHUNG NHAN THAM GIA SU KIEN) Tj\nET\n";
-        $content .= "BT\n/F2 12 Tf\n50 620 Td\n(Chung nhan sinh vien: ".addcslashes($studentName, '()\\').' - MSSV: '.$mssv.") Tj\nET\n";
-        $content .= "BT\n/F2 12 Tf\n50 580 Td\n(Da tham gia su kien: ".addcslashes($eventName, '()\\').") Tj\nET\n";
-        $content .= "BT\n/F2 12 Tf\n50 540 Td\n(Don vi to chuc: ".addcslashes($unitName, '()\\').") Tj\nET\n";
-        $content .= "BT\n/F2 12 Tf\n50 500 Td\n(Ty le tham du: {$ratePercent}) Tj\nET\n";
-        $content .= "BT\n/F2 11 Tf\n50 460 Td\n(Ngay cap: {$date} | Ma chu ky HMAC: {$hashShort}) Tj\nET\n";
-        $content .= "BT\n/F2 9 Tf\n50 420 Td\n(Ma QR xac thuc truc tuyen tai: {$verifyUrl}) Tj\nET\n";
-
-        $streamLen = strlen($content);
-
-        $objects = [];
-        $objects[] = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj";
-        $objects[] = "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj";
-        $objects[] = "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>\nendobj";
-        $objects[] = "4 0 obj\n<< /Length {$streamLen} >>\nstream\n{$content}endstream\nendobj";
-        $objects[] = "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj";
-        $objects[] = "6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj";
-
-        $pdf = "%PDF-1.4\n";
-        $offsets = [0];
-        foreach ($objects as $obj) {
-            $offsets[] = strlen($pdf);
-            $pdf .= $obj."\n";
-        }
-
-        $xrefOffset = strlen($pdf);
-        $pdf .= "xref\n0 ".(count($objects) + 1)."\n";
-        $pdf .= "0000000000 65535 f \n";
-        for ($i = 1; $i <= count($objects); $i++) {
-            $pdf .= sprintf("%010d 00000 n \n", $offsets[$i]);
-        }
-        $pdf .= 'trailer\n<< /Size '.(count($objects) + 1)." /Root 1 0 R >>\n";
-        $pdf .= "startxref\n{$xrefOffset}\n%%EOF";
-
-        return $pdf;
+        return $pdf->output();
     }
 
     /**
@@ -274,29 +266,35 @@ class CertificateService
      */
     public function revokeCertificate(int $certId, string $reason, int $adminId): ChungNhan
     {
-        $cert = ChungNhan::with('dangKy.suKien.donViToChuc', 'dangKy.taiKhoan')->findOrFail($certId);
+        $snapshot = ChungNhan::with('dangKy')->findOrFail($certId);
 
-        if (! $cert->da_thu_hoi) {
-            DB::transaction(function () use ($cert, $reason, $adminId) {
-                $cert->update([
-                    'da_thu_hoi' => true,
-                    'thoi_gian_thu_hoi' => now(),
-                    'nguoi_thu_hoi' => $adminId,
-                ]);
+        return DB::transaction(function () use ($snapshot, $certId, $reason, $adminId): ChungNhan {
+            SuKien::whereKey($snapshot->dangKy->ma_su_kien)->lockForUpdate()->firstOrFail();
+            DangKy::whereKey($snapshot->ma_dang_ky)->lockForUpdate()->firstOrFail();
+            $cert = ChungNhan::with('dangKy.suKien.donViToChuc', 'dangKy.taiKhoan')->whereKey($certId)->lockForUpdate()->firstOrFail();
 
-                $this->auditLogService->logAudit(
-                    action: 'REVOKE_CERTIFICATE',
-                    eventId: $cert->dangKy?->ma_su_kien,
-                    regId: $cert->ma_dang_ky,
-                    targetUserId: $cert->dangKy?->ma_tai_khoan,
-                    prevStatus: 'HOP_LE',
-                    nextStatus: 'DA_THU_HOI',
-                    reason: $reason,
-                    actorUserId: $adminId
-                );
-            });
-        }
+            if (! $cert->da_thu_hoi) {
+                DB::transaction(function () use ($cert, $reason, $adminId) {
+                    $cert->update([
+                        'da_thu_hoi' => true,
+                        'thoi_gian_thu_hoi' => now(),
+                        'nguoi_thu_hoi' => $adminId,
+                    ]);
 
-        return $cert->fresh(['dangKy.suKien.donViToChuc', 'dangKy.taiKhoan']);
+                    $this->auditLogService->logAudit(
+                        action: 'REVOKE_CERTIFICATE',
+                        eventId: $cert->dangKy?->ma_su_kien,
+                        regId: $cert->ma_dang_ky,
+                        targetUserId: $cert->dangKy?->ma_tai_khoan,
+                        prevStatus: 'HOP_LE',
+                        nextStatus: 'DA_THU_HOI',
+                        reason: $reason,
+                        actorUserId: $adminId
+                    );
+                });
+            }
+
+            return $cert->fresh(['dangKy.suKien.donViToChuc', 'dangKy.taiKhoan']);
+        }, 3);
     }
 }

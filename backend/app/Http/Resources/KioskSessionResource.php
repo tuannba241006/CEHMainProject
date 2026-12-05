@@ -15,6 +15,7 @@ class KioskSessionResource extends JsonResource
             'kiosk_token' => $this->resource->kiosk_token ?? null,
             'thoi_gian_bat_dau' => $this->thoi_gian_bat_dau?->toIso8601String(),
             'thoi_gian_het_han' => $this->thoi_gian_het_han?->toIso8601String(),
+            'kiosk' => (new KioskStateResource($this->suKien))->resolve(),
         ];
     }
 }

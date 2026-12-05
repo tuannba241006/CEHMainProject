@@ -17,6 +17,10 @@ export function formatCalendarDate(value: string | Date | null | undefined): str
   const date = parseCalendarDate(value)
   return date ? date.toLocaleDateString("vi-VN", {day: "2-digit", month: "2-digit", year: "numeric"}) : "—"
 }
+export function formatVietnamDateTime(value: string | Date | null | undefined): string {
+  const date = parseCalendarDate(value)
+  return date ? date.toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "Chưa có dữ liệu"
+}
 export function inDateRange(value: string, start: string, end: string): boolean {
   const date = parseCalendarDate(value)
   const left = parseCalendarDate(start)

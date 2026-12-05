@@ -15,6 +15,7 @@ class AttendanceService
     public function __construct(
         protected KioskSessionService $kiosk,
         protected AttendanceScoringService $scoring,
+        protected AttendanceGateService $gates,
     ) {}
 
     public function checkIn(User $user, array $data): DangKy
@@ -30,17 +31,18 @@ class AttendanceService
     private function attend(User $user, array $data, bool $checkOut): DangKy
     {
         $deviceId = $data['device_id'];
+        $candidate = SuKien::find($data['ma_su_kien']);
+        if ($candidate) {
+            $this->gates->reconcile($candidate);
+        }
         $result = DB::transaction(function () use ($user, $data, $deviceId, $checkOut): DangKy|BusinessException {
             // Serialize device claims before any consistent read in the transaction.
             $event = SuKien::lockForUpdate()->find($data['ma_su_kien']);
             if (! $event) {
                 throw new BusinessException('NOT_FOUND', 'Không tìm thấy sự kiện.', null, 404);
             }
-            $this->kiosk->verifyTotp($event->getKey(), $data['totp_code']);
-            $gateOpen = $checkOut ? $event->cong_check_out_mo : $event->cong_check_in_mo;
-            if (! $gateOpen || ! in_array($event->trang_thai, ['PUBLISHED', 'HAPPENING'], true)) {
-                throw new BusinessException('GATE_CLOSED', $checkOut ? 'Cổng Check-out đang đóng.' : 'Cổng Check-in đang đóng.', null, 409);
-            }
+            $this->gates->assertAccepting($event, $checkOut);
+            $this->kiosk->verifyTotp($event->getKey(), $data['qr_token'] ?? $data['totp_code'], $checkOut);
 
             $ticket = DangKy::where('ma_tai_khoan', $user->getKey())
                 ->where('ma_su_kien', $event->getKey())

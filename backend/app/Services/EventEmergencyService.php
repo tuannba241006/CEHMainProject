@@ -109,12 +109,17 @@ class EventEmergencyService
 
             $previousStatus = $event->trang_thai;
 
-            $registrationRecipientIds = $registrations->where('trang_thai', 'DaDangKy')->pluck('ma_tai_khoan')->all();
+            $activeStatuses = ['DaDangKy', 'DaCheckIn', 'DaCheckOut'];
+            $registrationRecipientIds = $registrations->whereIn('trang_thai', $activeStatuses)->pluck('ma_tai_khoan')->all();
             $waitlistRecipientIds = $waitlists->whereIn('trang_thai', ['WAITING', 'OFFERED'])->pluck('ma_tai_khoan')->all();
 
             // 1. Cập nhật sự kiện sang CANCELLED
             $event->update([
                 'trang_thai' => 'CANCELLED',
+                'cong_check_in_mo' => false,
+                'cong_check_out_mo' => false,
+                'so_slot_dong_bang' => 0,
+                'so_ve_con_lai' => $event->khong_gioi_han_slot ? null : $event->so_luong_toi_da,
             ]);
 
             // 2. Hủy toàn bộ giữ phòng
@@ -127,12 +132,13 @@ class EventEmergencyService
 
             // 3. Hủy toàn bộ vé hợp lệ (không tính No-show)
             foreach ($registrations as $reg) {
-                if ($reg->trang_thai === 'DaDangKy') {
+                if (in_array($reg->trang_thai, $activeStatuses, true)) {
                     $reg->update([
                         'trang_thai' => 'DaHuy',
                         'thoi_gian_huy' => now(),
                         'ly_do_huy' => 'Sự kiện bị hủy bởi BTC',
                         'vi_pham_no_show' => 0,
+                        'du_dieu_kien_drl' => false,
                     ]);
                 }
             }
@@ -146,6 +152,8 @@ class EventEmergencyService
                     ]);
                 }
             }
+
+            app(AttendanceGateService::class)->revokeSessions($event);
 
             // 5. Ghi Audit Log CANCEL_EVENT
             app(ApprovalAuditService::class)->log(
@@ -471,11 +479,11 @@ class EventEmergencyService
     private function queueEmergencyEmails(iterable $recipients, string $subject, string $message): void
     {
         foreach ($recipients as $recipient) {
-            Mail::to($recipient->email)->queue(new EventEmergencyMailable(
+            Mail::to($recipient->email)->queue((new EventEmergencyMailable(
                 (string) $recipient->ho_ten,
                 $subject,
                 $message
-            ));
+            ))->afterCommit());
         }
     }
 

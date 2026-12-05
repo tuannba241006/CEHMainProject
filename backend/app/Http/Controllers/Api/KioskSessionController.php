@@ -3,9 +3,11 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\OpenKioskCheckoutRequest;
 use App\Http\Requests\StartKioskRequest;
 use App\Http\Resources\EventManageDetailResource;
 use App\Http\Resources\KioskSessionResource;
+use App\Http\Resources\KioskStateResource;
 use App\Models\SuKien;
 use App\Services\KioskSessionService;
 use Illuminate\Http\JsonResponse;
@@ -14,6 +16,13 @@ use Illuminate\Http\Request;
 class KioskSessionController extends Controller
 {
     public function __construct(protected KioskSessionService $service) {}
+
+    public function status(Request $request, int $id): JsonResponse
+    {
+        $event = $this->service->status(SuKien::findOrFail($id), $request->user());
+
+        return response()->json(['success' => true, 'data' => (new KioskStateResource($event))->resolve(), 'server_time' => now()->toIso8601String()]);
+    }
 
     public function startKiosk(StartKioskRequest $request, int $id): JsonResponse
     {
@@ -36,7 +45,7 @@ class KioskSessionController extends Controller
         return $this->eventResponse($event, 'Đã mở cổng Check-in hội trường');
     }
 
-    public function openCheckOut(Request $request, int $id): JsonResponse
+    public function openCheckOut(OpenKioskCheckoutRequest $request, int $id): JsonResponse
     {
         $event = $this->service->openCheckOut(SuKien::findOrFail($id), $request->user(), $request->input('ma_xac_nhan'), $request->input('ly_do_mo_som'));
 
@@ -52,6 +61,6 @@ class KioskSessionController extends Controller
 
     protected function eventResponse(SuKien $event, string $message): JsonResponse
     {
-        return response()->json(['success' => true, 'message' => $message, 'data' => (new EventManageDetailResource($event))->resolve(), 'server_time' => now()->toIso8601String()]);
+        return response()->json(['success' => true, 'message' => $message, 'data' => [...(new EventManageDetailResource($event))->resolve(), 'kiosk' => (new KioskStateResource($event))->resolve()], 'server_time' => now()->toIso8601String()]);
     }
 }

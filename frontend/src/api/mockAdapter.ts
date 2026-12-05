@@ -452,11 +452,12 @@ export async function handleMockRequest<T>(
         che_do_hien_tai: "CHECK_IN",
         cong_check_in_mo: true,
         cong_check_out_mo: false,
-        totp_code: "892143",
-        qr_payload: "CEH1.KIOSK.101.892143",
-        chu_ky_giay: 30,
-        het_han_luc: new Date(Date.now() + 30000).toISOString(),
-        expires_in_seconds: 28,
+        manual_code: "K7MP4XQ9",
+        totp_code: "K7MP4XQ9",
+        qr_payload: "CEH2K.101.12.IN." + Math.floor(Date.now() / 10000) + "." + "a".repeat(43),
+        chu_ky_giay: 10,
+        het_han_luc: new Date((Math.floor(Date.now() / 10000) + 1) * 10000).toISOString(),
+        expires_in_seconds: 10,
       },
     } as T
   }

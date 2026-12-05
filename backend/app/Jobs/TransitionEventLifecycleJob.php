@@ -7,6 +7,7 @@ use App\Models\DatPhong;
 use App\Models\NhatKyKiemDuyet;
 use App\Models\SuKien;
 use App\Models\User;
+use App\Services\AttendanceGateService;
 use App\Services\FallbackCheckOutService;
 use App\Services\NotificationService;
 use Carbon\Carbon;
@@ -59,7 +60,7 @@ class TransitionEventLifecycleJob implements ShouldQueue
         $stats['happening'] = $this->transitionPublishedToHappening($now);
 
         // 4. Trigger fallback check-out if organizer forgot to open check-out at event end
-        $stats['fallback_opened'] = $fallbackService->run();
+        $stats['fallback_opened'] = $fallbackService->run($now);
 
         // 5. HAPPENING -> COMPLETED when NOW >= thoi_gian_ket_thuc + 15 minutes
         $stats['completed'] = $this->transitionHappeningToCompleted($now);
@@ -212,6 +213,7 @@ class TransitionEventLifecycleJob implements ShouldQueue
                             'cong_check_in_mo' => false,
                             'cong_check_out_mo' => false,
                         ]);
+                        app(AttendanceGateService::class)->revokeSessions($event, $now);
                     } elseif ($isPastStart) {
                         $event->update([
                             'trang_thai' => 'HAPPENING',
@@ -275,6 +277,7 @@ class TransitionEventLifecycleJob implements ShouldQueue
                             'cong_check_in_mo' => false,
                             'cong_check_out_mo' => false,
                         ]);
+                        app(AttendanceGateService::class)->revokeSessions($event, $now);
                     } else {
                         $event->update([
                             'trang_thai' => 'HAPPENING',
@@ -334,6 +337,7 @@ class TransitionEventLifecycleJob implements ShouldQueue
                         'cong_check_in_mo' => false,
                         'cong_check_out_mo' => false,
                     ]);
+                    app(AttendanceGateService::class)->revokeSessions($event, $now);
 
                     return true;
                 });

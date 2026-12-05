@@ -1,4 +1,5 @@
-import { useMemo, useState, useEffect, useCallback } from "react"
+import { useMemo, useState, useEffect, useCallback, useRef } from "react"
+import { isApiMode } from "../../api/config"
 import type { Role } from "../../App"
 import {
   useApp,
@@ -66,6 +67,7 @@ function formatDateTimeVi(iso?: string | null): string {
 function mapDetailStatusToApproval(rawStatus: string): ApprovalStatus {
   const s = String(rawStatus || "").toUpperCase()
   if (s === "PENDING_FACULTY" || s === "WAITING_COHOST_CONFIRM") return "faculty_pending"
+  if (s === "CANCELLED") return "cancelled"
   if (s === "PENDING_ADMIN") return "affairs_pending"
   if (s === "APPROVED" || s === "PUBLISHED" || s === "HAPPENING" || s === "COMPLETED") return "approved"
   if (s === "REJECTED" || s === "COHOST_REJECTED") return "faculty_rejected"
@@ -79,7 +81,8 @@ function mapDetailToApprovalCase(d: EventManageDetail): ApprovalCase {
     eventId: String(d.ma_su_kien),
     title: d.ten_su_kien,
     unit: unitName,
-    faculty: resolveFacultyFromUnit(unitName),
+    faculty: isApiMode() ? "" : resolveFacultyFromUnit(unitName),
+    facultyId: d.ma_khoa_quan_ly,
     submitter: unitName,
     speaker: d.dien_gia || "",
     topicName: d.chuyen_de?.ten_chuyen_de || d.ten_chuyen_de || "",
@@ -122,6 +125,7 @@ interface Props {
 }
 
 const STATUS: Record<ApprovalStatus, { label: string; tone: string }> = {
+  cancelled: { label: "Đã hủy", tone: "bg-rose-50 text-rose-700" },
   draft: { label: "Bản nháp", tone: "bg-slate-100 text-slate-600" },
   faculty_pending: {
     label: "Chờ khoa duyệt",
@@ -155,13 +159,15 @@ export default function ApprovalWorkspace({
   onNavigate,
   onLogout,
 }: Props) {
-  const { approvalCases, refreshReviewQueue } = useApp()
+  const { approvalCases, refreshReviewQueue, approvalLoading, approvalError } = useApp()
   const { user, role: activeRole } = useUser()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [detailRecord, setDetailRecord] = useState<EventManageDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState<string | null>(null)
+  const detailRequest = useRef(0)
+  const [detailErrorStatus, setDetailErrorStatus] = useState<number | null>(null)
 
   const numericSelectedId = useMemo(() => {
     if (!selectedId) return null
@@ -170,6 +176,8 @@ export default function ApprovalWorkspace({
   }, [selectedId])
 
   const loadDetailRecord = useCallback(async () => {
+    const request = ++detailRequest.current
+    setDetailRecord(null)
     if (!numericSelectedId) {
       setDetailRecord(null)
       setDetailError(null)
@@ -177,18 +185,22 @@ export default function ApprovalWorkspace({
     }
     setDetailLoading(true)
     setDetailError(null)
+    setDetailErrorStatus(null)
     try {
       const res = await eventsService.organizerDetail(numericSelectedId)
+      if (request !== detailRequest.current) return
       if (res.data) {
         setDetailRecord(res.data)
       }
     } catch (err: unknown) {
+      if (request !== detailRequest.current) return
       setDetailRecord(null)
       setDetailError(getApiErrorMessage(err))
+      setDetailErrorStatus(err && typeof err === "object" && "status" in err ? Number(err.status) : null)
     } finally {
-      setDetailLoading(false)
+      if (request === detailRequest.current) setDetailLoading(false)
     }
-  }, [numericSelectedId])
+  }, [numericSelectedId, user.ma_tai_khoan])
 
   useEffect(() => {
     let cancelled = false
@@ -215,20 +227,21 @@ export default function ApprovalWorkspace({
 
   useEffect(() => {
     void loadDetailRecord()
+    return () => { detailRequest.current++ }
   }, [loadDetailRecord])
 
   const faculty = user.faculty || user.khoa || ""
-  const canView = (item: ApprovalCase) =>
+  const canView = useCallback((item: ApprovalCase) =>
     role !== "faculty_manager" ||
     activeRole === "admin" ||
-    faculty
+    (isApiMode() ? Boolean(user.ma_don_vi_to_chuc && item.facultyId === user.ma_don_vi_to_chuc) : faculty
       .replace(/^Khoa\s+/i, "")
       .trim()
       .toLocaleLowerCase("vi") ===
       item.faculty
         .replace(/^Khoa\s+/i, "")
         .trim()
-        .toLocaleLowerCase("vi")
+        .toLocaleLowerCase("vi")), [role, activeRole, user.ma_don_vi_to_chuc, faculty])
 
   const queueMatch = selectedId
     ? approvalCases.find(
@@ -244,8 +257,8 @@ export default function ApprovalWorkspace({
       const mapped = mapDetailToApprovalCase(detailRecord)
       return canView(mapped) ? mapped : undefined
     }
-    return queueMatch
-  }, [selectedId, detailRecord, numericSelectedId, queueMatch])
+    return isApiMode() ? undefined : queueMatch
+  }, [selectedId, detailRecord, numericSelectedId, queueMatch, canView])
 
   const current =
     role === "faculty_manager"
@@ -262,15 +275,18 @@ export default function ApprovalWorkspace({
       onNavigate={onNavigate}
       onLogout={onLogout}
     >
+      {approvalLoading && <p role="status" className="px-8 pt-4">Đang tải hồ sơ từ máy chủ...</p>}
+      {approvalError && <p role="alert" className="px-8 pt-4">{approvalError}</p>}
       {selectedId && detailLoading && !detail ? (
         <div className="p-8 max-w-2xl space-y-4 animate-pulse">
+
           <div className="h-6 bg-slate-200 rounded w-1/3" />
           <div className="h-32 bg-slate-100 rounded-2xl w-full" />
         </div>
       ) : selectedId && !detail ? (
         <div className="p-8 max-w-xl">
           <h2 className="text-xl font-semibold text-navy">
-            Hồ sơ không tồn tại hoặc ngoài phạm vi quản lý
+            {detailErrorStatus === 404 ? "Hồ sơ không tồn tại" : detailErrorStatus === 403 || (!detailError && detailRecord) ? "Bạn không có quyền duyệt hồ sơ này" : "Không thể tải hồ sơ"}
           </h2>
           <p className="text-slate-600 mt-2">
             {detailError || "Chỉ những hồ sơ thuộc đơn vị được phân quyền mới có thể truy cập."}
@@ -288,6 +304,7 @@ export default function ApprovalWorkspace({
         </div>
       ) : detail ? (
         <ApprovalDetail
+          key={detail.id}
           item={detail}
           detailRecord={detailRecord}
           role={role}
@@ -307,6 +324,7 @@ export default function ApprovalWorkspace({
           cases={approvalCases}
           onSelect={onSelect}
           faculty={faculty}
+          facultyId={user.ma_don_vi_to_chuc}
           isAdmin={activeRole === "admin"}
           loading={loading}
           error={error}
@@ -321,6 +339,7 @@ function ApprovalList({
   cases,
   onSelect,
   faculty,
+  facultyId,
   isAdmin,
   loading,
   error,
@@ -329,6 +348,7 @@ function ApprovalList({
   cases: ApprovalCase[]
   onSelect: (id: string) => void
   faculty: string
+  facultyId?: number | null
   isAdmin: boolean
   loading?: boolean
   error?: string | null
@@ -345,10 +365,10 @@ function ApprovalList({
   const scoped = cases.filter((item) =>
     role === "faculty_manager"
       ? (isAdmin ||
-          item.faculty
+          (isApiMode() ? Boolean(facultyId && item.facultyId === facultyId) : item.faculty
             .replace(/^Khoa\s+/i, "")
             .trim()
-            .toLocaleLowerCase("vi") === activeFaculty) &&
+            .toLocaleLowerCase("vi") === activeFaculty)) &&
         ["faculty_pending", "faculty_revision", "faculty_rejected"].includes(
           item.status,
         )
@@ -628,7 +648,7 @@ function ApprovalDetail({
   onBack: () => void
 }) {
   const { updateApproval } = useApp()
-  const { role: activeRole } = useUser()
+  const { role: activeRole, user } = useUser()
   const { showToast } = useToast()
   const [dialog, setDialog] =
     useState<
@@ -934,7 +954,7 @@ function ApprovalDetail({
                   ["Phòng / Hội trường", roomText],
                   ["Quy mô vé", ticketScale],
                   ["Đơn vị chủ trì", item.unit],
-                  ["Khoa quản lý", item.faculty],
+                  ["Khoa quản lý", item.faculty || (item.facultyId === user.ma_don_vi_to_chuc ? user.faculty || user.khoa : "Chưa có tên khoa")],
                   ["Chuyên đề", topicText],
                   ["Diễn giả / Khách mời", speakerText],
                   ["Đối tượng tham gia", targetAudience],

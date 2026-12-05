@@ -1,13 +1,14 @@
-import { useState, useEffect } from "react"
-import { useParams } from "react-router"
+import { useState, useEffect, useId, useRef, Children, isValidElement, cloneElement, type ReactElement } from "react"
+import { useParams, useNavigate } from "react-router"
+import { DRL_LABELS } from "../../lib/drlLabels"
 import { OrgLayout } from "./OrgLayout"
 import { useApp } from "../../context/AppContext"
 import { useToast } from "../../components/Toast"
 import { useUser } from "../../context/UserContext"
 import type { RoomPublic, Topic, OrganizationSummary, AgendaItem } from "../../data/contract"
-import { formatCalendarDate, parseCalendarDate } from "../../utils/date"
+import { formatCalendarDate, parseCalendarDate, formatVietnamDateTime } from "../../utils/date"
 import { eventsService } from "../../api/services/events.service"
-import { getApiErrorMessage, getValidationErrors } from "../../api/errors"
+import { getApiErrorMessage, getValidationErrors, isApiError } from "../../api/errors"
 import { organizationsService } from "../../api/services/organizations.service"
 import { roomsService } from "../../api/services/rooms.service"
 import { reportsService } from "../../api/services/reports.service"
@@ -183,6 +184,9 @@ export function formatLocalTime(date: Date): string {
 }
 
 export default function EventForm({ onNavigate, onLogout }: Props) {
+  const navigate = useNavigate()
+  const submitInFlight = useRef(false)
+  const savedDraft = useRef<number | undefined>(undefined)
   const { id } = useParams<{ id?: string }>()
   const { user, role } = useUser()
   const { saveApprovalDraft } = useApp()
@@ -532,8 +536,8 @@ export default function EventForm({ onNavigate, onLogout }: Props) {
       }
     } else {
       const pts = Number(form.proposedPoints)
-      if (isNaN(pts) || pts < 1 || pts > 5) {
-        e.proposedPoints = "Điểm ĐRL phải từ 1 đến 5 khi chọn Điều 3 hoặc Điều 4."
+      if (!Number.isInteger(pts) || pts < 1 || pts > 5) {
+        e.proposedPoints = "Điểm ĐRL phải là số nguyên từ 1 đến 5 khi chọn nhóm có cộng điểm."
       }
     }
 
@@ -588,13 +592,14 @@ export default function EventForm({ onNavigate, onLogout }: Props) {
   }
 
   async function handleSubmit(submitForApproval: boolean) {
-    if (saving) return
+    if (saving || submitInFlight.current) return
     const clientErrors = validate(submitForApproval)
     if (Object.keys(clientErrors).length) {
       setErrors(clientErrors)
       showToast(Object.values(clientErrors)[0], "error")
       return
     }
+    submitInFlight.current = true
     setSaving(true)
     try {
       const title = form.title.trim() || "Bản nháp chưa đặt tên"
@@ -644,6 +649,8 @@ export default function EventForm({ onNavigate, onLogout }: Props) {
         eventTargetId = event.ma_su_kien ?? event.id
         if (eventTargetId) {
           setCreatedDraftId(eventTargetId)
+          savedDraft.current = eventTargetId
+          navigate(`/organizer/events/${eventTargetId}/edit`, { replace: true })
         }
       }
 
@@ -688,6 +695,13 @@ export default function EventForm({ onNavigate, onLogout }: Props) {
       )
       onNavigate("org-events")
     } catch (error) {
+      if (isApiError(error) && error.code === "ROOM_CONFLICT" && error.details && typeof error.details === "object") {
+        const conflict = (error.details as { su_kien_trung?: { ten_su_kien?: string; thoi_gian_bat_dau?: string; thoi_gian_ket_thuc?: string; ten_phong?: string } }).su_kien_trung
+        if (conflict) setErrors(previous => ({ ...previous, room: [
+          "Trùng lịch", conflict.ten_su_kien, conflict.ten_phong,
+          formatVietnamDateTime(conflict.thoi_gian_bat_dau), "đến", formatVietnamDateTime(conflict.thoi_gian_ket_thuc),
+        ].filter(Boolean).join(" · ") }))
+      }
       const vErrors = getValidationErrors(error)
       if (vErrors && Object.keys(vErrors).length > 0) {
         const mappedErrors: Record<string, string> = {}
@@ -728,6 +742,7 @@ export default function EventForm({ onNavigate, onLogout }: Props) {
         showToast(getApiErrorMessage(error), "error")
       }
     } finally {
+      submitInFlight.current = false
       setSaving(false)
     }
   }
@@ -1163,30 +1178,30 @@ export default function EventForm({ onNavigate, onLogout }: Props) {
             <Section title="Đề xuất Điểm rèn luyện (ĐRL)">
               <div className="rounded-xl p-3 bg-indigo-50 border border-indigo-100">
                 <p className="text-xs text-indigo-700">
-                  Đây là quy tắc điểm dự kiến. Điểm thực tế chỉ được công nhận
-                  sau khi đối soát điểm danh và Phòng CTSV phê duyệt.
+                  Điểm đề xuất được duyệt cùng sự kiện. Điểm thực nhận CEH còn phụ thuộc kết quả điểm danh và khảo sát.
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <FormField label="Điều khoản ĐRL" required error={errors.drlRule}>
+                <FormField label="Nhóm ĐRL" required error={errors.drlRule}>
                   <select
                     value={form.drlRule}
                     onChange={(event) => set("drlRule", event.target.value)}
                     className={inputClass(!!errors.drlRule)}
                   >
-                    <option value="KhongCo">Không có</option>
-                    <option value="Dieu3">Điều 3</option>
-                    <option value="Dieu4">Điều 4</option>
+                    <option value="KhongCo">{DRL_LABELS.KhongCo}</option>
+                    <option value="Dieu3">{DRL_LABELS.Dieu3}</option>
+                    <option value="Dieu4">{DRL_LABELS.Dieu4}</option>
                   </select>
                 </FormField>
                 <FormField
-                  label="Điểm ĐRL đề xuất (0 - 5)"
+                  label="Điểm ĐRL đề xuất (1–5; không cộng điểm: 0)"
                   required
                   error={errors.proposedPoints}
                 >
                   <input
                     type="number"
-                    min={0}
+                    min={form.drlRule === "KhongCo" ? 0 : 1}
+                    step={1}
                     max={5}
                     value={form.proposedPoints}
                     onChange={(e) => set("proposedPoints", e.target.value)}
@@ -1486,9 +1501,15 @@ function FormField({
   error?: string
   children: React.ReactNode
 }) {
+  const controlId = useId()
+  const labelledChildren = Children.map(children, (child) => {
+    if (!isValidElement(child) || !["input", "select", "textarea"].includes(String(child.type))) return child
+    return cloneElement(child as ReactElement<{ id?: string; "aria-invalid"?: boolean }>, { id: controlId, "aria-invalid": !!error })
+  })
   return (
     <div>
       <label
+        htmlFor={controlId}
         className="block text-sm font-medium mb-1.5"
         style={{ color: "#475569" }}
       >
@@ -1499,7 +1520,7 @@ function FormField({
           </span>
         )}
       </label>
-      {children}
+      {labelledChildren}
       {error && (
         <p className="text-xs mt-1 font-medium" style={{ color: "#dc2626" }}>
           {error}

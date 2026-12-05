@@ -1,3 +1,7 @@
+import DrlLockButton from "../../components/DrlLockButton"
+import { QRCodeSVG } from "qrcode.react"
+import { triggerFileDownload } from "../../api/client"
+import { formatVietnamDateTime } from "../../utils/date"
 import { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import {
   useApp,
@@ -98,12 +102,23 @@ function Results() {
     let cancelled = false
     setLoading(true)
     setError(null)
+    setDrlApiRecords([])
     const numericId =
       Number(selectedEventId) ||
       Number(String(selectedEventId).replace(/\D/g, "")) ||
       101
-    drlService
-      .list(numericId)
+    async function readAllRecords() {
+      const records: DrlRecord[] = []
+      let page = 1, lastPage = 1
+      do {
+        const response = await drlService.list(numericId, { page, limit: 100 })
+        records.push(...response.data)
+        lastPage = Number(response.meta?.last_page ?? response.meta?.tong_so_trang ?? 1)
+        page++
+      } while (!cancelled && page <= lastPage)
+      return { data: records }
+    }
+    readAllRecords()
       .then((res) => {
         if (!cancelled && res.data && Array.isArray(res.data)) {
           setDrlApiRecords(res.data)
@@ -112,6 +127,7 @@ function Results() {
       .catch((err) => {
         console.warn("DRL records API note:", err)
         if (isAuthError(err)) {
+          if (!cancelled) { setDrlApiRecords([]); setError(getApiErrorMessage(err)) }
           return
         }
         if (!cancelled) {
@@ -129,11 +145,13 @@ function Results() {
   const [ticketMap, setTicketMap] = useState<Record<string, number>>({})
 
   useEffect(() => {
+    let active = true
+    setTicketMap({})
     const numericId = Number(selectedEventId) || Number(String(selectedEventId).replace(/\D/g, "")) || 101
     attendanceService
       .participants(numericId, { limit: 100 })
       .then((res) => {
-        if (res.data && Array.isArray(res.data)) {
+        if (active && res.data && Array.isArray(res.data)) {
           const map: Record<string, number> = {}
           res.data.forEach((p: any) => {
             if (p.mssv && p.ma_dang_ky) map[p.mssv] = p.ma_dang_ky
@@ -142,14 +160,13 @@ function Results() {
         }
       })
       .catch(() => {})
+    return () => { active = false }
   }, [selectedEventId])
 
-  const [lockModalOpen, setLockModalOpen] = useState(false)
   const [reasonFor, setReasonFor] = useState<string | null>(null)
   const [reason, setReason] = useState("")
   const [filter, setFilter] = useState("all")
   const [unlockModalOpen, setUnlockModalOpen] = useState(false)
-  const [unlockTarget, setUnlockTarget] = useState<string>("all_recognized")
   const [unlockReason, setUnlockReason] = useState("")
   const [graceStudent, setGraceStudent] = useState<AttendanceRecord | null>(null)
   const [graceReason, setGraceReason] = useState("")
@@ -157,21 +174,20 @@ function Results() {
   const effectiveRecords: AttendanceRecord[] =
     drlApiRecords.length > 0
       ? drlApiRecords.map((r, idx) => {
-          const ratioPercent = r.ghi_chu_tham_du?.includes("50%") ? 50 : 100
           return {
             id: `DRL-${r.stt || idx + 1}`,
             eventId: String(selectedEventId),
             studentId: r.mssv,
             studentName: r.ho_ten,
-            checkin: r.thoi_gian_vao ? new Date(r.thoi_gian_vao).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) : "08:30",
-            checkout: r.thoi_gian_ra ? new Date(r.thoi_gian_ra).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) : "11:30",
-            validMinutes: r.thoi_luong_tham_du_phut || 100,
-            participationRatio: ratioPercent,
+            checkin: formatVietnamDateTime(r.thoi_gian_vao),
+            checkout: formatVietnamDateTime(r.thoi_gian_ra),
+            validMinutes: r.thoi_luong_tham_du_phut ?? null,
+            participationRatio: r.ty_le_tham_du_pct ?? null,
             proposedPoints: r.diem_cong_thuc_nhan,
             officialPoints: r.diem_cong_thuc_nhan,
-            certificateEligible: ratioPercent >= 60,
-            status: "recognized" as const,
-            ruleVersion: "DK-2026.2",
+            certificateEligible: r.co_the_nhan_chung_nhan === true,
+            status: isDrlLocked ? "recognized" as const : "draft" as const,
+            ruleVersion: "",
             history: [],
           }
         })
@@ -195,24 +211,6 @@ function Results() {
     )
   }
 
-  async function handleLockDrl() {
-    try {
-      const numericId =
-        Number(selectedEventId) ||
-        Number(String(selectedEventId).replace(/\D/g, "")) ||
-        101
-      await drlService.lock(numericId)
-      setIsDrlLocked(true)
-      setLockModalOpen(false)
-      showToast(
-        "Đã khóa chốt danh sách Điểm Rèn Luyện. Dữ liệu đã được niêm phong để gửi Phòng Đào tạo.",
-        "success",
-      )
-    } catch (err) {
-      showToast(getApiErrorMessage(err), "error")
-    }
-  }
-
   async function handleUnlockDrl() {
     if (!unlockReason.trim() || unlockReason.trim().length < 10) {
       showToast(
@@ -231,11 +229,7 @@ function Results() {
       setUnlockModalOpen(false)
       setUnlockReason("")
       showToast(
-        `Đã mở khóa điều chỉnh ĐRL cho ${
-          unlockTarget === "all_recognized"
-            ? "toàn bộ hồ sơ đã chốt"
-            : `hồ sơ ${unlockTarget}`
-        }. Đã ghi nhận lịch sử kiểm toán.`,
+        "Đã mở khóa danh sách ĐRL của sự kiện. Thao tác đã được ghi nhật ký.",
         "success",
       )
     } catch (err) {
@@ -343,7 +337,7 @@ function Results() {
           </h1>
           <p className="text-sm text-slate-500 mt-1">
             Kiểm tra từng dòng đối soát; dòng có cảnh báo bị chặn công nhận.
-            Admin có thẩm quyền độc quyền khóa chốt và mở khóa điều chỉnh sau khi chốt sổ.
+            Đơn vị chủ trì hoặc Admin được khóa chốt. Chỉ Admin được mở khóa để cứu xét, kèm lý do và nhật ký kiểm toán.
           </p>
         </div>
 
@@ -410,14 +404,7 @@ function Results() {
 
           {/* Khóa chốt ĐRL */}
           {!isDrlLocked ? (
-            <button
-              onClick={() => setLockModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-medium text-xs transition-colors shadow-2xs cursor-pointer"
-              title="Khóa chốt danh sách ĐRL sự kiện gửi Phòng Đào tạo"
-            >
-              <Lock className="w-4 h-4" />
-              <span>Khóa chốt ĐRL</span>
-            </button>
+            <DrlLockButton eventId={selectedEventId} refreshKey={isDrlLocked} onLocked={() => { setIsDrlLocked(true); showToast("Đã khóa chốt danh sách ĐRL.", "success") }} />
           ) : (
             /* Mở khóa điều chỉnh ĐRL */
             <button
@@ -434,22 +421,22 @@ function Results() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
         {[
           [
-            "Chờ xử lý",
-            attendanceRecords.filter((r) => r.status === "submitted").length,
+            "Đang đối soát",
+            effectiveRecords.filter((r) => r.status === "submitted" || r.status === "draft").length,
           ],
           [
             "Cần kiểm tra",
-            attendanceRecords.filter(
+            effectiveRecords.filter(
               (r) => r.status === "needs_review" || r.status === "revision",
             ).length,
           ],
           [
-            "Đã công nhận",
-            attendanceRecords.filter((r) => r.status === "recognized").length,
+            "Đã khóa chốt CEH",
+            effectiveRecords.filter((r) => r.status === "recognized").length,
           ],
           [
-            "Tổng điểm sự kiện",
-            attendanceRecords.reduce(
+            "Tổng điểm CEH",
+            effectiveRecords.reduce(
               (sum, row) => sum + (row.officialPoints || 0),
               0,
             ),
@@ -460,7 +447,7 @@ function Results() {
             className="bg-white rounded-2xl border border-slate-100 p-4"
           >
             <p className="font-display text-2xl font-bold text-indigo">
-              {value}
+              {loading || error ? "Chưa có dữ liệu" : value}
             </p>
             <p className="text-xs text-slate-500 mt-1">{label}</p>
           </div>
@@ -497,7 +484,7 @@ function Results() {
                 "Check-out",
                 "Phút hợp lệ",
                 "Tỷ lệ",
-                "Điểm đề xuất",
+                "Điểm thực nhận CEH",
                 "Chứng nhận",
                 "Trạng thái / cảnh báo",
                 "Thao tác",
@@ -568,11 +555,11 @@ function Results() {
                 Thời lượng
                 <br />
                 <b className="text-slate-700">
-                  {row.validMinutes} phút · {row.participationRatio <= 1 ? Math.round(row.participationRatio * 100) : row.participationRatio}%
+                  {row.validMinutes == null ? "Chưa có dữ liệu" : `${row.validMinutes} phút`} · {row.participationRatio == null ? "Chưa có dữ liệu" : `${row.participationRatio}%`}
                 </b>
               </p>
               <p>
-                Điểm đề xuất
+                Điểm thực nhận CEH
                 <br />
                 <b className="text-indigo">{row.proposedPoints} điểm</b>
               </p>
@@ -652,7 +639,7 @@ function Results() {
       )}
       {unlockModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 sm:p-7 max-w-lg w-full shadow-2xl border border-slate-100">
+          <div role="dialog" aria-modal="true" aria-label="Mở khóa danh sách ĐRL" className="bg-white rounded-3xl p-6 sm:p-7 max-w-lg w-full shadow-2xl border border-slate-100">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-600 text-lg">
@@ -682,39 +669,14 @@ function Results() {
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                   Quy tắc bảo mật & Kiểm toán dữ liệu:
                 </span>
-                Thao tác mở khóa cho phép điều chỉnh lại điểm rèn luyện của sinh
-                viên sau thời điểm chốt sổ. Hành động này sẽ được mã hóa và lưu
-                trữ vĩnh viễn trong <b>Audit Log</b> với mã{" "}
-                <code>UNLOCK_DRL_FINAL</code>, ghi nhận tài khoản thực hiện và
-                lý do bắt buộc.
+                Mở khóa cho phép điều chỉnh lại kết quả ĐRL của sự kiện. Hệ thống ghi nhật ký người thực hiện, thời gian và lý do cứu xét.
               </div>
+
+              <p className="text-sm text-slate-700">Phạm vi: toàn bộ danh sách ĐRL của sự kiện đã chọn.</p>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Phạm vi mở khóa:
-                </label>
-                <select
-                  value={unlockTarget}
-                  onChange={(e) => setUnlockTarget(e.target.value)}
-                  className="w-full p-3 rounded-xl border border-slate-200 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
-                >
-                  <option value="all_recognized">
-                    Toàn bộ hồ sơ đã công nhận trong sự kiện
-                  </option>
-                  {rows.map((r) => (
-                    <option
-                      key={r.id}
-                      value={`${r.studentId} (${r.studentName})`}
-                    >
-                      {r.studentId} - {r.studentName} ({r.proposedPoints} điểm)
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Lý do điều chỉnh (Bắt buộc nhập vào Audit Log):
+                  Lý do mở khóa (bắt buộc):
                 </label>
                 <textarea
                   value={unlockReason}
@@ -745,49 +707,6 @@ function Results() {
       )}
 
       {/* MODAL KHÓA CHỐT ĐRL (POST /events/{id}/drl/lock) */}
-      {lockModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 sm:p-7 max-w-md w-full shadow-2xl border border-slate-100">
-            <div className="flex items-center gap-2.5 pb-4 border-b border-slate-100">
-              <div className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600 text-lg">
-                <Lock className="w-5 h-5 text-rose-600" />
-              </div>
-              <div>
-                <h2 className="font-display font-bold text-lg text-navy">
-                  Khóa chốt Bảng Điểm Rèn Luyện
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Chuẩn quy chế CTSV gửi Phòng Đào tạo
-                </p>
-              </div>
-            </div>
-            <div className="mt-4 p-3.5 bg-rose-50/70 border border-rose-200/80 rounded-2xl text-xs text-rose-900 leading-relaxed space-y-2">
-              <p className="font-semibold flex items-center gap-1.5"><AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" /> Xác nhận niêm phong kết quả:</p>
-              <p>
-                Sau khi khóa chốt, bảng điểm rèn luyện của sự kiện sẽ được niêm phong để chuyển dữ liệu chính thức cho Phòng Đào tạo. Ban tổ chức cấp dưới sẽ <b>không thể tự ý điều chỉnh</b>.
-              </p>
-              <p>
-                Chỉ có tài khoản Quản trị viên (P.CTSV) mới có thẩm quyền mở khóa điều chỉnh khi có đơn khiếu nại của sinh viên.
-              </p>
-            </div>
-            <div className="flex gap-3 mt-6">
-              <button
-                onClick={() => setLockModalOpen(false)}
-                className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-semibold text-xs transition-colors cursor-pointer"
-              >
-                Hủy bỏ
-              </button>
-              <button
-                onClick={handleLockDrl}
-                className="flex-1 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs transition-colors shadow-sm cursor-pointer"
-              >
-                Xác nhận khóa chốt
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* MODAL CẤP ÂN HẠN KHẢO SÁT */}
       {graceStudent && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -870,8 +789,8 @@ function ResultRow({
       <td className="px-4 py-4 font-mono text-xs text-slate-600">
         {row.checkout || "—"}
       </td>
-      <td className="px-4 py-4 font-mono">{row.validMinutes}</td>
-      <td className="px-4 py-4 font-mono">{row.participationRatio <= 1 ? Math.round(row.participationRatio * 100) : row.participationRatio}%</td>
+      <td className="px-4 py-4 font-mono">{row.validMinutes ?? "Chưa có dữ liệu"}</td>
+      <td className="px-4 py-4 font-mono">{row.participationRatio == null ? "Chưa có dữ liệu" : `${row.participationRatio}%`}</td>
       <td className="px-4 py-4 font-bold text-indigo">{row.proposedPoints}</td>
       <td className="px-4 py-4 text-xs">
         {row.certificateEligible ? "Đủ điều kiện" : "Chưa đủ"}
@@ -911,10 +830,10 @@ function ResultRow({
 }
 function ResultStatus({ row }: { row: AttendanceRecord }) {
   const map = {
-    draft: ["Bản nháp", "bg-slate-100 text-slate-600"],
+    draft: ["Đang đối soát", "bg-slate-100 text-slate-600"],
     needs_review: ["Cần kiểm tra", "bg-red-50 text-red-700"],
     submitted: ["Chờ công nhận", "bg-indigo-50 text-indigo-700"],
-    recognized: ["Đã công nhận", "bg-emerald-50 text-emerald-700"],
+    recognized: ["Đã khóa chốt CEH", "bg-emerald-50 text-emerald-700"],
     revision: ["Yêu cầu bổ sung", "bg-amber-50 text-amber-700"],
   }
   const [label, tone] = map[row.status]
@@ -1222,6 +1141,19 @@ export function CertificatePreview({
   certificate: Certificate
   onClose: () => void
 }) {
+  const { showToast } = useToast()
+  const [downloading, setDownloading] = useState(false)
+  const hash = certificate.ma_hash
+  const verifyUrl = hash && /^[a-f0-9]{64}$/i.test(hash) ? `${window.location.origin}/verify-certificate/${hash}` : null
+  async function download() {
+    if (downloading || certificate.status === "revoked") return
+    setDownloading(true)
+    try {
+      const blob = await certificatesService.download(certificate.id)
+      triggerFileDownload(blob, `chung-nhan-${certificate.id}.pdf`, "application/pdf")
+    } catch (error) { showToast(getApiErrorMessage(error), "error") }
+    finally { setDownloading(false) }
+  }
   return (
     <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
       <div className="bg-white rounded-3xl p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto">
@@ -1231,6 +1163,7 @@ export function CertificatePreview({
           </h2>
           <button
             onClick={onClose}
+            aria-label="Đóng xem trước chứng nhận"
             className="w-9 h-9 rounded-full bg-slate-100"
           >
             ×
@@ -1245,27 +1178,18 @@ export function CertificatePreview({
           </h3>
           <p className="text-sm text-slate-500 mt-5">Trân trọng xác nhận</p>
           <p className="font-display text-2xl font-bold text-indigo mt-2">
-            {certificate.recipientName}
+            {certificate.recipientName || "Chưa có dữ liệu"}
           </p>
           <p className="text-sm text-slate-600 mt-4">
-            đã tham gia với vai trò <b>{certificate.participantRole}</b> tại
+            đã tham gia sự kiện
           </p>
           <p className="font-display text-lg font-semibold text-navy mt-2">
             {certificate.eventTitle}
           </p>
           <p className="text-sm text-slate-500 mt-2">
-            Ngày {certificate.eventTime} · {certificate.issuer}
+            Ngày cấp: {formatVietnamDateTime(certificate.ngay_cap || certificate.issuedAt)} · {certificate.don_vi_to_chuc || certificate.issuer || "Chưa có dữ liệu"}
           </p>
-          <div className="w-24 h-24 mx-auto mt-6 grid grid-cols-5 gap-1 bg-white border border-slate-200 p-2">
-            {Array.from({ length: 25 }, (_, i) => (
-              <span
-                key={i}
-                className={
-                  (i * 7 + certificate.code.length) % 3 ? "bg-navy" : "bg-white"
-                }
-              />
-            ))}
-          </div>
+          {verifyUrl ? <QRCodeSVG value={verifyUrl} size={128} marginSize={4} aria-label="Mã QR tra cứu chứng nhận" className="mx-auto mt-6" /> : <p className="text-xs mt-6">Chưa có mã xác thực</p>}
           <p className="text-xs font-mono text-slate-500 mt-2">
             {certificate.code}
           </p>
@@ -1273,7 +1197,8 @@ export function CertificatePreview({
         </div>
         <div className="flex gap-3 mt-4">
           <button
-            onClick={() => window.print()}
+            onClick={() => void download()}
+            disabled={downloading || certificate.status === "revoked"}
             className="flex-1 py-3 rounded-xl bg-indigo text-white font-semibold text-sm"
           >
             Tải PDF chứng nhận

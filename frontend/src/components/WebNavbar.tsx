@@ -131,7 +131,7 @@ export default function WebNavbar({
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="font-display font-bold text-sm sm:text-base text-slate-900 whitespace-nowrap group-hover:text-indigo-600 transition-colors">
+                  <span className="hidden sm:inline font-display font-bold text-sm sm:text-base text-slate-900 whitespace-nowrap group-hover:text-indigo-600 transition-colors">
                     Campus Event Hub
                   </span>
                   <span
@@ -160,7 +160,7 @@ export default function WebNavbar({
                             : "Sinh viên"}
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-500 font-normal whitespace-nowrap leading-tight">
+                <p className="hidden sm:block text-[11px] text-slate-500 font-normal whitespace-nowrap leading-tight">
                   Cổng sự kiện & rèn luyện đại học
                 </p>
               </div>

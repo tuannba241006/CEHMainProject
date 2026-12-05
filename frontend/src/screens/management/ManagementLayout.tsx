@@ -108,6 +108,7 @@ export function ManagementLayout({
           label: "Sự kiện trực thuộc Khoa",
           icon: icons.event,
         },
+        { id: "org-cohost", label: "Lời mời đồng tổ chức", icon: icons.event },
       ]
     : [
         {

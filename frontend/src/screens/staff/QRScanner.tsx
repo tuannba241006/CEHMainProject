@@ -1,10 +1,10 @@
 import { useState, useEffect, useRef } from "react"
 import { BrowserQRCodeReader } from "@zxing/browser"
 import type { IScannerControls } from "@zxing/browser"
-import { useApp, type CheckInResult } from "../../context/AppContext"
+import { type CheckInResult } from "../../context/AppContext"
 import { useUser } from "../../context/UserContext"
-import { attendanceService } from "../../api/services/attendance.service"
-import { getApiErrorMessage, isAuthError } from "../../api/errors"
+import { attendanceService, type StaffEventSummary } from "../../api/services/attendance.service"
+import { getApiErrorMessage, isApiError } from "../../api/errors"
 import { Camera, Calendar, Ticket } from "lucide-react"
 
 interface Props {
@@ -26,14 +26,6 @@ export default function QRScanner({
   onBack,
   onNavigateToEvents,
 }: Props) {
-  const {
-    events,
-    checkIn,
-    checkOut,
-    getCheckedInCount,
-    getActiveParticipants,
-    getStudentPermissions,
-  } = useApp()
   const { user, role } = useUser()
   const isFaculty =
     role === "faculty_manager" ||
@@ -47,36 +39,17 @@ export default function QRScanner({
   const isOrg =
     role === "organizer" ||
     user.loai_tai_khoan === "ToChuc"
-  const assignedIds = getStudentPermissions(user.studentId).map(
-    (permission) => permission.eventId,
-  )
-  const userAssignedEvents = events.filter((event) =>
-    assignedIds.includes(event.id),
-  )
-  const demoEvents =
-    userAssignedEvents.length > 0
-      ? userAssignedEvents
-      : events.filter((e) => !e.isCancelled)
-
   const [tab, setTab] = useState<"scan" | "history">("scan")
   const [manualCode, setManualCode] = useState("")
   const [flashOn, setFlashOn] = useState(false)
-  const [selectedEventId, setSelectedEventId] = useState(
-    demoEvents[0]?.id ?? "",
-  )
+  const [selectedEventId, setSelectedEventId] = useState("")
   const [result, setResult] = useState<CheckInResult | null>(null)
   const [history, setHistory] = useState<HistoryEntry[]>([])
   const [scanLine, setScanLine] = useState(0)
   const [scanMode, setScanMode] = useState<"checkin" | "checkout">("checkin")
   const [assignedEvents, setAssignedEvents] = useState<
     { id: string; title: string; ma_su_kien?: number }[]
-  >(
-    demoEvents.map((e) => ({
-      id: e.id,
-      title: e.title,
-      ma_su_kien: e.ma_su_kien,
-    })),
-  )
+  >([])
   const [eventLoadError, setEventLoadError] = useState("")
   const [cameraActive, setCameraActive] = useState(false)
   const [cameraError, setCameraError] = useState("")
@@ -99,7 +72,7 @@ export default function QRScanner({
       .myStaffEvents()
       .then(({ data }) => {
         if (!active) return
-        if (data && data.length > 0) {
+        {
           const available = data.map((event) => ({
             id: String(event.ma_su_kien),
             title: event.ten_su_kien,
@@ -115,12 +88,12 @@ export default function QRScanner({
         setEventLoadError("")
       })
       .catch((error: unknown) => {
-        if (active && !isAuthError(error)) setEventLoadError(getApiErrorMessage(error))
+        if (active) { setEventLoadError(getApiErrorMessage(error)); setAssignedEvents([]); setSelectedEventId("") }
       })
     return () => {
       active = false
     }
-  }, [])
+  }, [user.ma_tai_khoan, role])
 
   useEffect(
     () => () => {
@@ -130,16 +103,49 @@ export default function QRScanner({
   )
 
   const selectedEvent = assignedEvents.find((e) => e.id === selectedEventId)
-  const checkedInCount = selectedEventId
-    ? getCheckedInCount(selectedEventId)
-    : 0
-  const totalActive = selectedEventId
-    ? getActiveParticipants(selectedEventId).length
-    : 0
+  const [summary, setSummary] = useState<StaffEventSummary | null>(null)
+  const [summaryError, setSummaryError] = useState("")
+  const [summaryRevision, setSummaryRevision] = useState(0)
+  const [accessRevoked, setAccessRevoked] = useState(false)
+  useEffect(() => {
+    let active = true
+    setSummary(null)
+    setSummaryError("")
+    setAccessRevoked(false)
+    if (!selectedEventId) return
+    let pending = false
+    async function refresh() {
+      if (pending || document.visibilityState === "hidden") return
+      pending = true
+      try {
+        const { data } = await attendanceService.staffSummary(selectedEventId)
+        if (active) { setSummary(data); setSummaryError("") }
+      } catch (error) {
+        if (active) {
+          setSummary(null)
+          setSummaryError(getApiErrorMessage(error))
+          if (isApiError(error) && error.status === 403) {
+            setAccessRevoked(true)
+            controlsRef.current?.stop()
+            setCameraActive(false)
+          }
+        }
+      } finally { pending = false }
+    }
+    void refresh()
+    const interval = window.setInterval(() => { void refresh() }, 15000)
+    const onVisible = () => { void refresh() }
+    document.addEventListener("visibilitychange", onVisible)
+    window.addEventListener("online", onVisible)
+    return () => { active = false; clearInterval(interval); document.removeEventListener("visibilitychange", onVisible); window.removeEventListener("online", onVisible) }
+  }, [selectedEventId, summaryRevision])
+  const currentSummary = summary?.ma_su_kien === Number(selectedEventId) ? summary : null
+
+  const scanDisabled = accessRevoked || !currentSummary || !(scanMode === "checkin" ? currentSummary.can_check_in : currentSummary.can_check_out)
 
   async function handleScan(code?: string) {
     const input = (code || manualCode).trim()
-    if (!input || scanPendingRef.current) return
+    if (!input || scanPendingRef.current || scanDisabled) return
     scanPendingRef.current = true
     setScanPending(true)
 
@@ -177,6 +183,7 @@ export default function QRScanner({
         che_do_quet: scanMode === "checkin" ? "CHECK_IN" : "CHECK_OUT",
         chuoi_qr_ve: input,
       })
+      setSummaryRevision(v => v + 1)
       const scan = response.data
       res = {
         success: true,
@@ -194,6 +201,7 @@ export default function QRScanner({
           : "HỢP LỆ — điểm danh thành công.",
       }
     } catch (error) {
+      if (isApiError(error) && error.status === 403) { setAccessRevoked(true); stopCamera(); setSummary(null) }
       const message = getApiErrorMessage(error)
       const failed: CheckInResult = {
         success: false,
@@ -303,7 +311,7 @@ export default function QRScanner({
                     : "Quét mã vé Sinh viên"}
             </h1>
             <p className="text-xs text-slate-400">
-              Quét mã QR HMAC trên vé của sinh viên và đối chiếu thẻ sinh viên
+              Quét mã QR trên vé của sinh viên và đối chiếu thẻ sinh viên
               vật lý
             </p>
           </div>
@@ -389,7 +397,7 @@ export default function QRScanner({
           <div className="px-4 mb-3">
             <p
               className="text-xs font-medium mb-1.5"
-              style={{ color: "#475569" }}
+              style={{ color: "#94a3b8" }}
             >
               Sự kiện hiện tại
             </p>
@@ -420,23 +428,24 @@ export default function QRScanner({
             )}
             {selectedEvent && (
               <div className="flex gap-4 mt-2">
-                <p className="text-xs" style={{ color: "#334155" }}>
+                <p className="text-xs" style={{ color: "#cbd5e1" }}>
                   Đã điểm danh:{" "}
                   <span
                     style={{ color: "#4f46e5", fontFamily: "var(--font-mono)" }}
                   >
-                    {checkedInCount}
+                    {currentSummary?.checked_in ?? "—"}
                   </span>
                   {" / "}
                   <span style={{ fontFamily: "var(--font-mono)" }}>
-                    {totalActive}
+                    {currentSummary?.registered ?? "—"}
                   </span>{" "}
-                  đăng ký
+                  đăng ký · Đã ra: {currentSummary?.checked_out ?? "—"}
                 </p>
               </div>
             )}
           </div>
 
+          {summaryError && <p role="alert" className="mx-4 mb-3 text-xs text-rose-300">{summaryError}</p>}
           {/* Camera viewport */}
           <div
             className="mx-4 rounded-3xl overflow-hidden relative flex-shrink-0"
@@ -521,7 +530,7 @@ export default function QRScanner({
                 />
                 <p
                   className="absolute text-xs font-medium text-center w-full whitespace-nowrap"
-                  style={{ bottom: -28, color: "#475569" }}
+                  style={{ bottom: -28, color: "#94a3b8" }}
                 >
                   Đưa mã QR vào khung
                 </p>
@@ -575,7 +584,7 @@ export default function QRScanner({
             <button
               type="button"
               onClick={() => void (cameraActive ? stopCamera() : startCamera())}
-              disabled={!selectedEventId || scanPending}
+              disabled={!selectedEventId || scanPending || scanDisabled}
               className="px-4 py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-50"
               style={{ background: cameraActive ? "#7f1d1d" : "#4f46e5" }}
             >
@@ -595,7 +604,7 @@ export default function QRScanner({
 
           {/* Manual input */}
           <div className="mx-4 mt-4">
-            <p className="text-xs mb-2" style={{ color: "#475569" }}>
+            <p className="text-xs mb-2" style={{ color: "#94a3b8" }}>
               Nhập mã vé thủ công
             </p>
             <div className="flex gap-2">
@@ -603,8 +612,9 @@ export default function QRScanner({
                 value={manualCode}
                 onChange={(e) => setManualCode(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleScan()}
-                placeholder="CEH1.{uuid}.{ma_tai_khoan}.{ma_su_kien}.{hmac} hoặc VD: TKT-2026-003412"
-                disabled={!selectedEventId || scanPending}
+                placeholder="Quét hoặc dán mã QR trên vé"
+                aria-label="Mã vé sinh viên"
+                disabled={!selectedEventId || scanPending || scanDisabled}
                 className="flex-1 px-4 py-3 rounded-2xl text-sm outline-none"
                 style={{
                   background: "rgba(255,255,255,0.07)",
@@ -615,33 +625,11 @@ export default function QRScanner({
               />
               <button
                 onClick={() => handleScan()}
-                disabled={!selectedEventId || scanPending || !manualCode.trim()}
+                disabled={!selectedEventId || scanPending || scanDisabled || !manualCode.trim()}
                 className="px-4 py-3 rounded-2xl text-sm font-semibold text-white flex-shrink-0"
                 style={{ background: "#4f46e5", opacity: scanPending ? 0.6 : 1 }}
               >
                 {scanPending ? "Đang kiểm tra..." : "Xác nhận"}
-              </button>
-            </div>
-          </div>
-
-          <div className="px-4 mt-3 space-y-2">
-            <p className="text-[11px] font-semibold text-slate-400">
-              Mã vé mẫu hỗ trợ điểm danh nhanh:
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                onClick={() => handleScan("TKT-2026-001928|EVT001|22521088")}
-                className="py-2.5 px-3 rounded-xl text-xs font-semibold text-left transition-colors bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-500/30 cursor-pointer flex items-center gap-1.5"
-              >
-                <Ticket className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
-                <span>Vé SV: Nguyễn Ngọc Mai (22521088)</span>
-              </button>
-              <button
-                onClick={() => handleScan("TKT-2026-003412|EVT005|22521001")}
-                className="py-2.5 px-3 rounded-xl text-xs font-semibold text-left transition-colors bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/30 cursor-pointer flex items-center gap-1.5"
-              >
-                <Ticket className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                <span>Vé SV: Cao Duy Anh (22521001)</span>
               </button>
             </div>
           </div>
@@ -651,7 +639,7 @@ export default function QRScanner({
             <div className="px-4 mt-5 pb-6">
               <h3
                 className="text-xs font-semibold uppercase tracking-wide mb-3"
-                style={{ color: "#334155" }}
+                style={{ color: "#cbd5e1" }}
               >
                 Điểm danh gần đây
               </h3>
@@ -710,7 +698,7 @@ export default function QRScanner({
                         <p
                           className="text-xs"
                           style={{
-                            color: "#475569",
+                            color: "#94a3b8",
                             fontFamily: "var(--font-mono)",
                           }}
                         >
@@ -721,7 +709,7 @@ export default function QRScanner({
                     <span
                       className="text-xs"
                       style={{
-                        color: "#334155",
+                        color: "#cbd5e1",
                         fontFamily: "var(--font-mono)",
                       }}
                     >
@@ -742,14 +730,14 @@ export default function QRScanner({
             </h2>
             <span
               className="text-xs"
-              style={{ color: "#475569", fontFamily: "var(--font-mono)" }}
+              style={{ color: "#94a3b8", fontFamily: "var(--font-mono)" }}
             >
               {history.filter((h) => h.status === "success").length} thành công
             </span>
           </div>
           {history.length === 0 ? (
             <div className="text-center py-12">
-              <p className="text-sm" style={{ color: "#334155" }}>
+              <p className="text-sm" style={{ color: "#cbd5e1" }}>
                 Chưa có lịch sử điểm danh
               </p>
             </div>
@@ -812,7 +800,7 @@ export default function QRScanner({
                     <p
                       className="text-xs"
                       style={{
-                        color: "#475569",
+                        color: "#94a3b8",
                         fontFamily: "var(--font-mono)",
                       }}
                     >

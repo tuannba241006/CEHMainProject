@@ -58,6 +58,7 @@ class SuKien extends Model
             'cong_check_in_mo' => 'boolean',
             'thoi_gian_mo_cong_check_in' => 'datetime',
             'cong_check_out_mo' => 'boolean',
+            'da_dong_cong_thu_cong' => 'boolean',
             'da_chot_drl' => 'boolean',
             'thoi_gian_chot_drl' => 'datetime',
             'thoi_gian_tao' => 'datetime',

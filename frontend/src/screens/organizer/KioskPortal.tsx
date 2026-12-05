@@ -1,644 +1,150 @@
-import { useEffect, useState } from "react"
+import { formatManualCode } from "../../lib/kioskCode"
+import { useEffect, useRef, useState } from "react"
 import { QRCodeSVG } from "qrcode.react"
-import { getApiErrorMessage } from "../../api/errors"
 import { useNavigate, useParams } from "react-router"
-import { attendanceService } from "../../api/services/attendance.service"
-import { useApp } from "../../context/AppContext"
+import { AlertTriangle, ArrowLeft, Clock, Lock, LogIn, LogOut, Maximize2, Monitor, RefreshCw, Settings2 } from "lucide-react"
 import { useUser } from "../../context/UserContext"
-import {
-  Maximize2,
-  Minimize2,
-  Lock,
-  Check,
-  LogIn,
-  LogOut,
-  AlertTriangle,
-  Zap,
-  CheckCircle2,
-  ShieldCheck,
-  Clock,
-} from "lucide-react"
+import { useKioskSession } from "../../hooks/useKioskSession"
 
-const simulatedTimeModes = [
-  { mode: "real", label: "Thời gian thực" },
-  { mode: "locked", label: "< T_end - 25m (Khóa Check-out)" },
-  { mode: "early", label: "T_end - 25m (Mở sớm: Cần CONFIRM)" },
-  { mode: "ended", label: ">= T_end (Mở bình thường / Fallback)" },
-] as const
-
-type SimulatedTimeMode = (typeof simulatedTimeModes)[number]["mode"]
-
-// Prevent duplicate start requests during React StrictMode effect replay.
-// Keep only IN-FLIGHT requests: a later real visit may create a fresh session.
-const kioskStartRequests = new Map<
-  string,
-  ReturnType<typeof attendanceService.startKiosk>
->()
-
-function startKioskOnce(eventId: string) {
-  const pending = kioskStartRequests.get(eventId)
-  if (pending) return pending
-  const request = attendanceService.startKiosk(eventId)
-  kioskStartRequests.set(eventId, request)
-  void request
-    .finally(() => {
-      if (kioskStartRequests.get(eventId) === request) {
-        kioskStartRequests.delete(eventId)
-      }
-    })
-    .catch(() => {})
-  return request
-}
+const dateTime = new Intl.DateTimeFormat("vi-VN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Ho_Chi_Minh" })
+const timeOnly = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Ho_Chi_Minh" })
+const format = (value?: string | null) => value ? dateTime.format(new Date(value)) : "—"
 
 export default function KioskPortal() {
-  const { role } = useUser()
   const { eventId = "" } = useParams()
+  const { role } = useUser()
   const navigate = useNavigate()
-  const { getEvent } = useApp()
-  const event = getEvent(eventId) || getEvent(`EVT${eventId}`)
-  const [seconds, setSeconds] = useState(30)
-  const [totp, setTotp] = useState("")
-  const [qrPayload, setQrPayload] = useState("")
-  const [kioskToken, setKioskToken] = useState("")
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState("")
-  const [gateError, setGateError] = useState("")
-  const [gate, setGate] = useState<"closed" | "checkin" | "checkout">("closed")
-  const [isFullscreen, setIsFullscreen] = useState(false)
-  const [showConfirmModal, setShowConfirmModal] = useState(false)
-  const [confirmKeyword, setConfirmKeyword] = useState("")
-  const [simulatedTimeMode, setSimulatedTimeMode] =
-    useState<SimulatedTimeMode>("real")
-
-  // Calculate event timeline
-  const now = new Date()
-  const rawStartDate = event?.thoi_gian_bat_dau
-    ? new Date(event.thoi_gian_bat_dau)
-    : event?.date
-      ? new Date(
-          `${event.date}T${event.time?.split(" ")[0] || "08:30"}:00+07:00`,
-        )
-      : new Date(now.getTime() - 60 * 60 * 1000)
-
-  const rawEndDate = event?.thoi_gian_ket_thuc
-    ? new Date(event.thoi_gian_ket_thuc)
-    : event?.date
-      ? new Date(
-          `${event.date}T${event.endTime?.split(" ")[0] || "11:30"}:00+07:00`,
-        )
-      : new Date(now.getTime() + 90 * 60 * 1000)
-
-  // Simulated effective time based on testing toggle
-  let effectiveNow = now.getTime()
-  if (simulatedTimeMode === "locked") {
-    // 60 minutes before end
-    effectiveNow = rawEndDate.getTime() - 60 * 60 * 1000
-  } else if (simulatedTimeMode === "early") {
-    // 15 minutes before end (within the 25m early window)
-    effectiveNow = rawEndDate.getTime() - 15 * 60 * 1000
-  } else if (simulatedTimeMode === "ended") {
-    // Past end time
-    effectiveNow = rawEndDate.getTime() + 5 * 60 * 1000
-  }
-
-  const tEnd = rawEndDate.getTime()
-  const tEndMinus25m = tEnd - 25 * 60 * 1000
-  const tStartMinus30m = rawStartDate.getTime() - 30 * 60 * 1000
-  const tKioskExpiry = tEnd + 15 * 60 * 1000
-
-  const canOpenCheckin = effectiveNow >= tStartMinus30m
-  const isCheckoutLocked = effectiveNow < tEndMinus25m
-  const isEarlyCheckout = effectiveNow >= tEndMinus25m && effectiveNow < tEnd
-  const isPastEndTime = effectiveNow >= tEnd
+  const kiosk = useKioskSession(eventId)
+  const { state, session, busy, expired, error, actionError } = kiosk
+  const [presenting, setPresenting] = useState(false)
+  const [dialog, setDialog] = useState<"early" | "close" | null>(null)
+  const [keyword, setKeyword] = useState("")
+  const [reason, setReason] = useState("")
+  const [fullscreenError, setFullscreenError] = useState("")
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const admin = role === "admin" || role === "student_affairs"
+  const enabled = session === "active" && !busy && !error && !expired
+  const gatesOpen = !!state && (state.cong_check_in_mo || state.cong_check_out_mo)
+  const actions = state?.allowed_actions
+  const checkinEnded = !!state && (state.cong_check_out_mo || state.thoi_gian_ket_thuc_thuc_te !== null)
+  const title = expired ? "Đã kết thúc điểm danh"
+    : session === "ended" ? "Phiên trình chiếu đã kết thúc"
+      : session === "loading" ? "Đang chuẩn bị điểm danh"
+        : error ? "Đang mất đồng bộ máy chủ"
+          : state?.cong_check_out_mo ? "Đang mở Check-out"
+              : state?.cong_check_in_mo ? "Đang mở Check-in" : "Cổng điểm danh đang đóng"
+  const button = "w-full rounded-xl px-4 py-3 text-sm font-semibold flex items-center justify-center gap-2 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
 
   useEffect(() => {
-    let active = true
-    let activeKioskToken = ""
-    const makeDemoCode = () => {
-      const bytes = new Uint32Array(1)
-      crypto.getRandomValues(bytes)
-      return String(100000 + (bytes[0] % 900000))
-    }
+    if (dialog && dialogRef.current && !dialogRef.current.open) dialogRef.current.showModal()
+  }, [dialog])
 
-    async function fetchKioskCode(token: string) {
-      try {
-        const response = await attendanceService.totpStream(token)
-        if (!active) return
-        const data = response.data
-        if (
-          !/^\d{6}$/.test(data.totp_code) ||
-          data.qr_payload !== `CEH1K.${data.ma_su_kien}.${data.totp_code}`
-        ) {
-          throw new Error("Backend chưa trả về TOTP hợp lệ.")
-        }
-        if (
-          !Number.isInteger(data.expires_in_seconds) ||
-          data.expires_in_seconds < 1 ||
-          data.expires_in_seconds > 30
-        ) {
-          throw new Error("Backend trả về thời hạn TOTP không hợp lệ.")
-        }
-        setTotp(data.totp_code)
-        setQrPayload(data.qr_payload)
-        setSeconds(data.expires_in_seconds)
-        setGate(
-          data.cong_check_out_mo
-            ? "checkout"
-            : data.cong_check_in_mo
-              ? "checkin"
-              : "closed",
-        )
-        setError("")
-      } catch (e) {
-        if (active) {
-          setError(getApiErrorMessage(e))
-          setTotp("")
-          setQrPayload("")
-          setGate("closed")
-        }
-      }
-    }
-    setLoading(true)
-    startKioskOnce(eventId)
-      .then((response) => {
-        if (!active) return
-        const token = response.data.kiosk_token
-        if (!token) throw new Error("Không nhận được Kiosk Token.")
-        activeKioskToken = token
-        setKioskToken(token)
-        return fetchKioskCode(token)
-      })
-      .catch((e) => {
-        if (active) {
-          setError(getApiErrorMessage(e))
-          const code = makeDemoCode()
-          setTotp(code)
-          setQrPayload(`CEH1K.${event?.ma_su_kien || eventId}.${code}`)
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-    const timer = window.setInterval(() => {
-      if (!active) return
-      setSeconds((value) => {
-        if (value <= 1) {
-          if (activeKioskToken) {
-            void fetchKioskCode(activeKioskToken)
-          } else {
-            const code = makeDemoCode()
-            setTotp(code)
-            setQrPayload(`CEH1K.${event?.ma_su_kien || eventId}.${code}`)
-          }
-          return 30
-        }
-        return value - 1
-      })
-    }, 1000)
-    return () => {
-      active = false
-      window.clearInterval(timer)
-    }
-  }, [eventId])
-
-  async function setGateMode(
-    next: typeof gate,
-    payload?: { ma_xac_nhan?: string; ly_do_mo_som?: string },
-  ) {
+  async function present() {
+    setPresenting(true)
+    setFullscreenError("")
     try {
-      if (next === "checkin") await attendanceService.openCheckin(eventId)
-      if (next === "checkout")
-        await attendanceService.openCheckout(eventId, payload)
-      if (next === "closed") await attendanceService.closeGates(eventId)
-      setGate(next)
-      setGateError("")
-    } catch (e) {
-      setGateError(getApiErrorMessage(e))
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen()
+    } catch {
+      setFullscreenError("Đang trình chiếu trong cửa sổ. Có thể dùng F11 để mở toàn màn hình.")
     }
   }
 
-  function handleCheckoutClick() {
-    if (isCheckoutLocked) {
-      return
-    }
-    if (isEarlyCheckout) {
-      setShowConfirmModal(true)
-      setConfirmKeyword("")
-      return
-    }
-    void setGateMode("checkout")
+  async function showControls() {
+    setPresenting(false)
+    if (document.fullscreenElement) await document.exitFullscreen()
   }
 
-  function handleConfirmEarlyCheckout() {
-    if (
-      confirmKeyword.trim().toUpperCase() !== "CONFIRM" &&
-      confirmKeyword.trim().toUpperCase() !== "XÁC NHẬN"
-    ) {
-      return
-    }
-    setShowConfirmModal(false)
-    void setGateMode("checkout", {
-      ma_xac_nhan: confirmKeyword.trim(),
-    })
-  }
-
-  async function toggleFullscreen() {
-    try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen()
-        setIsFullscreen(true)
-      } else {
-        await document.exitFullscreen()
-        setIsFullscreen(false)
-      }
-    } catch (error) {
-      setError(getApiErrorMessage(error))
-    }
+  async function confirm() {
+    const ok = dialog === "close"
+      ? await kiosk.act("close")
+      : await kiosk.act("checkout", { ma_xac_nhan: keyword.trim(), ly_do_mo_som: reason.trim() || undefined })
+    if (ok) setDialog(null)
   }
 
   return (
-    <div className="min-h-screen bg-[#0f172a] text-white p-4 sm:p-6 flex flex-col justify-between">
-      {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">
-              Kiosk Hội Trường (
-              {role === "admin" || role === "student_affairs"
-                ? "Quản trị viên (Admin)"
-                : "Ban tổ chức"}
-              )
-            </span>
-            <span className="px-2.5 py-0.5 rounded-full text-xs bg-slate-800 text-slate-300 font-mono">
-              Phiên độc lập:{" "}
-              {kioskToken
-                ? `TOKEN_${kioskToken.slice(0, 8)}`
-                : "KSK-SESSION-ACTIVE"}
-            </span>
+    <div className="min-h-screen bg-slate-950 text-white flex flex-col p-4 sm:p-6 lg:p-8">
+      <header className="w-full max-w-7xl mx-auto flex flex-wrap items-start justify-between gap-4 border-b border-slate-800 pb-5">
+        <div className="min-w-0 flex-1">
+          <p className="text-xs uppercase tracking-widest font-semibold text-cyan-300 flex items-center gap-2"><Monitor className="w-4 h-4" /> Điểm danh hội trường</p>
+          <h1 className="font-display font-bold text-xl sm:text-3xl mt-2 leading-tight">{state?.ten_su_kien || "Sự kiện #" + eventId}</h1>
+          {state && <p className="text-sm text-slate-300 mt-3 leading-relaxed">{state.ten_phong || "Chưa có thông tin phòng"} · {format(state.thoi_gian_bat_dau)} – {format(state.thoi_gian_ket_thuc)}</p>}
+        </div>
+        {presenting ? <button onClick={() => void showControls()} className="flex items-center gap-2 rounded-xl bg-slate-800 px-3 py-2 text-sm"><Settings2 className="w-4 h-4" /> Hiện điều khiển</button> : (
+          <div className="flex flex-wrap gap-2">
+            <button onClick={() => navigate(admin ? "/admin/events" : "/organizer/events")} className="flex items-center gap-2 rounded-xl bg-slate-800 px-3 py-2 text-sm"><ArrowLeft className="w-4 h-4" /> Quản lý sự kiện</button>
+            <button onClick={() => void present()} className="flex items-center gap-2 rounded-xl bg-cyan-400 px-3 py-2 text-sm font-semibold text-slate-950"><Maximize2 className="w-4 h-4" /> Trình chiếu</button>
           </div>
-          <h1 className="font-display font-bold text-xl sm:text-2xl mt-1 text-white">
-            {event?.title || `Sự kiện #${eventId}`}
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-            Phòng:{" "}
-            <strong className="text-slate-200">
-              {event?.room || "Hội trường A"}
-            </strong>{" "}
-            · Bắt đầu:{" "}
-            <strong className="text-slate-200">{event?.time || "08:30"}</strong>{" "}
-            · Kết thúc:{" "}
-            <strong className="text-slate-200">
-              {event?.endTime || "11:30"}
-            </strong>{" "}
-            · Hết hạn phiên:{" "}
-            <strong className="text-amber-400">
-              {new Date(tKioskExpiry).toLocaleTimeString("vi-VN", {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            </strong>{" "}
-            (T_end + 15m)
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={toggleFullscreen}
-            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-semibold flex items-center gap-1.5 border border-slate-700 transition-colors"
-          >
-            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-            <span className="hidden sm:inline">
-              {isFullscreen ? "Thu nhỏ" : "Toàn màn hình"}
-            </span>
-          </button>
-          <button
-            onClick={() => {
-              if (role === "admin" || role === "student_affairs") {
-                navigate("/admin/dashboard")
-              } else {
-                navigate("/organizer/events")
-              }
-            }}
-            className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-sm font-semibold transition-colors"
-          >
-            {role === "admin" || role === "student_affairs"
-              ? "Thoát về Admin Portal"
-              : "Thoát Kiosk"}
-          </button>
-        </div>
+        )}
       </header>
-
-      {/* Simulation Controls are intentionally unavailable against the API. */}
-      <div className="my-2 p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 text-slate-400">
-          <span className="font-semibold text-slate-300 flex items-center gap-1.5">
-            <Clock className="w-4 h-4 text-slate-400" /> Giả lập mốc thời gian sự kiện:
-          </span>
-        </div>
-        <div className="flex flex-wrap gap-1">
-          {simulatedTimeModes.map(({ mode, label }) => (
-            <button
-              key={mode}
-              onClick={() => {
-                setSimulatedTimeMode(mode)
-                if (mode === "ended" && gate === "closed") {
-                  setGate("checkout")
-                }
-              }}
-              className={`px-2.5 py-1 rounded-lg transition-colors font-medium ${
-                simulatedTimeMode === mode
-                  ? "bg-indigo-600 text-white shadow-xs"
-                  : "bg-slate-800 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Main Content */}
-      <main className="flex-1 grid lg:grid-cols-3 gap-8 items-center max-w-6xl mx-auto w-full py-6">
-        {/* QR Code Presentation Box */}
-        <div className="lg:col-span-2 text-center flex flex-col items-center">
-          <div className="w-84 h-84 max-w-full rounded-3xl bg-white p-6 shadow-2xl flex flex-col items-center justify-center relative border-4 border-indigo-500/20">
-            {totp && !error ? (
-              <>
-                <QRCodeSVG
-                  value={qrPayload}
-                  size={245}
-                  level="M"
-                  aria-label="QR Kiosk điểm danh"
-                />
-                {gate === "closed" && (
-                  <div className="absolute inset-0 bg-slate-900/80 backdrop-blur-xs rounded-3xl flex flex-col items-center justify-center p-4">
-                    <Lock className="w-8 h-8 text-slate-300 mb-2" />
-                    <p className="font-display font-bold text-lg text-white">
-                      Cổng đang đóng
-                    </p>
-                    <p className="text-xs text-slate-300 text-center mt-1">
-                      Vui lòng chọn mở cổng Check-in hoặc Check-out ở bảng điều
-                      khiển bên phải.
-                    </p>
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="text-slate-600 text-sm font-medium" role="status">
-                {loading
-                  ? "Đang khởi tạo Kiosk độc lập..."
-                  : "QR chưa khả dụng"}
+      <main className={"flex-1 w-full max-w-7xl mx-auto grid gap-6 lg:gap-10 items-center py-6 " + (presenting ? "" : "lg:grid-cols-[minmax(0,1fr)_360px]")}>
+        <section aria-label="Mã điểm danh hội trường" className="flex flex-col items-center text-center min-w-0 gap-5">
+          <div role="status" aria-live="polite" className={"rounded-full px-5 py-2 text-sm sm:text-lg font-semibold border " + (gatesOpen && !error && !expired && session === "active" ? "bg-emerald-400/10 border-emerald-400/30 text-emerald-300" : "bg-slate-900 border-slate-700 text-slate-200")}>{title}</div>
+          <div className="w-full max-w-[420px] aspect-square rounded-3xl bg-white p-6 sm:p-8 flex items-center justify-center shadow-xl">
+            {kiosk.qr ? <QRCodeSVG value={kiosk.qr.qr_payload} size={360} level="M" className="w-full h-full" aria-label="QR điểm danh đang có hiệu lực" /> : (
+              <div className="text-slate-600 px-2 flex flex-col items-center gap-4">
+                {session === "loading" ? <RefreshCw className="w-12 h-12 animate-spin text-cyan-600" /> : <Lock className="w-12 h-12 text-slate-400" />}
+                <p className="text-lg sm:text-xl font-bold text-slate-800">{title}</p>
+                <p className="text-sm leading-relaxed">{expired ? "Đã hết thời gian quét mã. Vui lòng liên hệ bàn Ban tổ chức nếu cần hỗ trợ."
+                  : error ? "Mã điểm danh sẽ hiển thị khi kết nối và phiên được xác nhận hợp lệ."
+                    : session === "ended" ? "Ban tổ chức cần khởi tạo lại phiên nếu sự kiện còn trong thời gian điểm danh."
+                      : state && !gatesOpen ? "Check-in khả dụng từ " + format(actions?.check_in.available_at) + ". Ban tổ chức sẽ mở cổng khi sẵn sàng."
+                        : "Vui lòng chờ mã mới từ máy chủ."}</p>
               </div>
             )}
           </div>
-
-          {/* Countdown & Progress bar */}
-          <div className="w-84 max-w-full mt-4">
-            <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-              <div
-                className="bg-cyan-400 h-full transition-all duration-1000 ease-linear rounded-full"
-                style={{ width: `${(seconds / 30) * 100}%` }}
-              />
-            </div>
-          </div>
-
-          {error && (
-            <p
-              role="alert"
-              className="mt-3 text-amber-300 text-sm font-semibold"
-            >
-              {error}
-            </p>
-          )}
-
-          {totp && !error && (
-            <p className="font-mono text-xl sm:text-2xl font-bold mt-3 text-cyan-300 tracking-wider">
-              {qrPayload}
-            </p>
-          )}
-          <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Dynamic TOTP QR (RFC 6238) đổi sau{" "}
-            <strong className="text-cyan-300 font-mono text-base">
-              {seconds}s
-            </strong>{" "}
-            · Đồng bộ chuẩn NTP máy chủ
-          </p>
-        </div>
-
-        {/* Gate Control Panel */}
-        <aside className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-5">
-          {gateError && (
-            <p role="alert" className="text-sm font-semibold text-amber-300">
-              {gateError}
-            </p>
-          )}
-          <div>
-            <p className="text-xs text-slate-400 uppercase tracking-wider font-semibold">
-              Trạng thái cổng điểm danh
-            </p>
-            <div className="flex items-center gap-2.5 mt-2">
-              <span
-                className={`w-3.5 h-3.5 rounded-full animate-pulse ${
-                  gate === "closed"
-                    ? "bg-slate-500"
-                    : gate === "checkin"
-                      ? "bg-indigo-500"
-                      : "bg-cyan-400"
-                }`}
-              />
-              <p className="font-display font-bold text-2xl text-white">
-                {gate === "closed"
-                  ? "Cổng đang đóng"
-                  : gate === "checkin"
-                    ? "Đang mở Check-in (Vào)"
-                    : "Đang mở Check-out (Ra)"}
-              </p>
-            </div>
-            {gate !== "closed" && (
-              <p className="text-xs text-emerald-400 mt-1 flex items-center gap-1.5">
-                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span>Sinh viên có thể quét mã trực tiếp trên màn hình</span>
-              </p>
-            )}
-          </div>
-
-          <div className="space-y-3 pt-2">
-            {/* Check-in Gate Button */}
+          {kiosk.qr && <div className="w-full max-w-[420px]">
+            <p className="text-sm text-slate-300">Không quét được QR? Nhập mã 8 ký tự</p>
+            <p aria-label="Mã nhập tay" className="font-mono text-3xl sm:text-5xl font-bold tracking-[0.12em] text-cyan-300 my-3">{formatManualCode(kiosk.qr.manual_code)}</p>
+            <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden"><div className="h-full bg-cyan-400 transition-all" style={{ width: Math.min(100, kiosk.seconds / kiosk.qr.chu_ky_giay * 100) + "%" }} /></div>
+            <p className="text-sm text-slate-400 mt-3">Mã đổi sau {kiosk.seconds} giây · Quét bằng ứng dụng Campus Event Hub</p>
+          </div>}
+          {error && <div role="alert" className="max-w-lg rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-sm text-amber-200">{error}</div>}
+          {fullscreenError && <p className="text-sm text-amber-200">{fullscreenError}</p>}
+          {kiosk.now > 0 && <p className="text-xs text-slate-400 flex items-center gap-2"><Clock className="w-3.5 h-3.5" /> Giờ máy chủ: {timeOnly.format(new Date(kiosk.now))} · Việt Nam</p>}
+        </section>
+        {!presenting && <aside aria-label="Điều khiển cổng điểm danh" className="bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 space-y-5">
+          <div><p className="text-xs uppercase tracking-wider text-slate-400">{admin ? "Quản trị viên" : "Ban tổ chức"}</p><h2 className="text-xl font-bold mt-1">Điều khiển điểm danh</h2></div>
+          {state && <div className="grid grid-cols-2 gap-2">
+            {[{label:"Check-in",open:state.cong_check_in_mo}, {label:"Check-out",open:state.cong_check_out_mo}].map(({label,open}) => <p key={label} className="rounded-xl bg-slate-950 p-3 text-sm"><span className="text-slate-400 block mb-1">{label}</span><strong className={open ? "text-emerald-300" : "text-slate-300"}>{open ? "Đang mở" : "Đang đóng"}</strong></p>)}
+          </div>}
+          {actionError && <p role="alert" className="rounded-xl bg-red-400/10 p-3 text-sm text-red-200">{actionError}</p>}
+          {(session === "ended" || session === "error") && <div className="rounded-xl bg-slate-950 p-4 space-y-3">
+            <p className="text-sm text-slate-300">{expired || actions?.start_session === false ? "Sự kiện không trong thời gian được phép điểm danh." : "Phiên đã dừng. Khởi tạo phiên mới để tiếp tục điều khiển và trình chiếu."}</p>
+            {(!state || actions?.start_session) && <button onClick={() => void kiosk.restart()} className={button + " bg-cyan-400 text-slate-950"}><RefreshCw className="w-4 h-4" /> Khởi tạo lại phiên</button>}
+          </div>}
+          <div className="space-y-4">
             <div>
-              <button
-                onClick={() => void setGateMode("checkin")}
-                disabled={
-                  !canOpenCheckin ||
-                  loading ||
-                  (!kioskToken && !!error)
-                }
-                className={`w-full py-3.5 rounded-2xl font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                  gate === "checkin"
-                    ? "bg-indigo-600 ring-2 ring-indigo-400 text-white shadow-lg shadow-indigo-600/30"
-                    : canOpenCheckin
-                      ? "bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/30 border border-indigo-500/30"
-                      : "bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed opacity-60"
-                }`}
-              >
-                <LogIn className="w-5 h-5" />
-                <span>Mở cổng Check-in</span>
-              </button>
-              {!canOpenCheckin && (
-                <p className="text-[11px] text-amber-400 mt-1">
-                  Chỉ khả dụng từ 30 phút trước giờ bắt đầu (
-                  {new Date(tStartMinus30m).toLocaleTimeString("vi-VN", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                  ).
-                </p>
-              )}
+              <button onClick={() => void kiosk.act("checkin")} disabled={!enabled || checkinEnded || !actions?.check_in.allowed} className={button + " bg-indigo-500 hover:bg-indigo-400"}><LogIn className="w-4 h-4" /> {checkinEnded ? "Check-in đã kết thúc" : state?.cong_check_in_mo ? "Check-in đang mở" : "Mở cổng Check-in"}</button>
+              <p className="text-xs text-slate-400 mt-2 leading-relaxed">{actions?.check_in.reason} {state && !checkinEnded && "Khả dụng từ " + format(actions?.check_in.available_at) + "."}</p>
             </div>
-
-            {/* Check-out Gate Button with 25-minute constraint */}
             <div>
-              <button
-                onClick={handleCheckoutClick}
-                disabled={
-                  isCheckoutLocked ||
-                  loading ||
-                  (!kioskToken && !!error)
-                }
-                className={`w-full py-3.5 rounded-2xl font-semibold flex items-center justify-center gap-2 transition-all ${
-                  gate === "checkout"
-                    ? "bg-cyan-500 ring-2 ring-cyan-300 text-navy font-bold shadow-lg shadow-cyan-500/30"
-                    : !isCheckoutLocked
-                      ? isEarlyCheckout
-                        ? "bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/40 cursor-pointer"
-                        : "bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500/30 border border-cyan-500/30 cursor-pointer"
-                      : "bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed opacity-60"
-                }`}
-              >
-                <LogOut className="w-5 h-5" />
-                <span>
-                  {isEarlyCheckout
-                    ? "Mở sớm Check-out (25m cuối)"
-                    : "Mở cổng Check-out"}
-                </span>
-              </button>
-
-              {/* Ràng buộc Check-out (T_end - 25m) message per SRS UC-OPS-01 */}
-              {isCheckoutLocked ? (
-                <p className="text-[11px] text-amber-400 mt-1.5 leading-relaxed">
-                  <AlertTriangle className="w-3.5 h-3.5 inline mr-1 text-amber-400 shrink-0" />
-                  <strong>Ràng buộc T_end - 25m:</strong> Chỉ được mở cổng
-                  Check-out tối đa 25 phút trước giờ kết thúc kế hoạch (từ{" "}
-                  {new Date(tEndMinus25m).toLocaleTimeString("vi-VN", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                  ).
-                </p>
-              ) : isEarlyCheckout ? (
-                <p className="text-[11px] text-amber-300 mt-1.5 leading-relaxed">
-                  <Zap className="w-3.5 h-3.5 inline mr-1 text-amber-300 shrink-0" />
-                  <strong>Khung mở sớm (T_end - 25m):</strong> Mở Check-out
-                  lúc này yêu cầu nhập xác nhận từ khóa{" "}
-                  <code className="bg-amber-950 px-1 rounded text-amber-200">
-                    CONFIRM
-                  </code>{" "}
-                  hoặc{" "}
-                  <code className="bg-amber-950 px-1 rounded text-amber-200">
-                    XÁC NHẬN
-                  </code>
-                  .
-                </p>
-              ) : (
-                <p className="text-[11px] text-emerald-400 mt-1.5 leading-relaxed">
-                  <CheckCircle2 className="w-3.5 h-3.5 inline mr-1 text-emerald-400 shrink-0" />
-                  Đã chạm/vượt giờ kết thúc kế hoạch (
-                  {event?.endTime || "11:30"}). Mở bình thường.
-                </p>
-              )}
+              <button onClick={() => { if (actions?.check_out.confirmation_required) { setKeyword(""); setReason(""); setDialog("early") } else { void kiosk.act("checkout") } }} disabled={!enabled || !actions?.check_out.allowed} className={button + (actions?.check_out.confirmation_required ? " bg-amber-500 hover:bg-amber-400 text-slate-950" : " bg-cyan-400 hover:bg-cyan-300 text-slate-950")}><LogOut className="w-4 h-4" /> {state?.cong_check_out_mo ? "Check-out đang mở" : actions?.check_out.confirmation_required ? "Mở Check-out sớm" : "Mở cổng Check-out"}</button>
+              <p className="text-xs text-slate-400 mt-2 leading-relaxed">{actions?.check_out.reason} {state && "Mở sớm từ " + format(actions?.check_out.available_at) + "; tự mở lúc " + format(state.thoi_gian_ket_thuc) + " nếu chưa mở và chưa chủ động đóng cổng."}</p>
             </div>
-
-            {/* Close Gate Button */}
-            <button
-              onClick={() => void setGateMode("closed")}
-              className="w-full py-3 rounded-2xl bg-slate-800 hover:bg-slate-750 text-slate-300 font-semibold border border-slate-700 transition-colors cursor-pointer"
-            >
-              Đóng tất cả cổng điểm danh
-            </button>
+            <button onClick={() => setDialog("close")} disabled={!enabled || !actions?.close_gates} className={button + " border border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700"}><Lock className="w-4 h-4" /> Đóng cổng và kết thúc phiên</button>
+            {busy && <p role="status" className="text-sm text-cyan-200">Đang cập nhật cổng điểm danh…</p>}
           </div>
-
-          <div className="border-t border-slate-800 pt-3 text-[11px] text-slate-400 space-y-1">
-            <p>
-              <ShieldCheck className="w-3.5 h-3.5 inline mr-1 text-indigo-400 shrink-0" />
-              <strong>Cơ chế Tách phiên Kiosk:</strong> Phiên Kiosk sử dụng mã token độc lập (SHA-256), không bị ảnh hưởng khi các tài khoản khác đăng nhập/đăng
-              xuất trên thiết bị cá nhân.
-            </p>
-            <p>
-              <Clock className="w-3.5 h-3.5 inline mr-1 text-slate-400 shrink-0" />
-              <strong>Thời gian thu hồi tự động:</strong> Cổng và phiên tự
-              động đóng tại{" "}
-              <code className="text-slate-300">
-                {new Date(tKioskExpiry).toLocaleTimeString("vi-VN", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-              </code>{" "}
-              (T_end + 15m).
-            </p>
+          <div className="border-t border-slate-700 pt-4 text-xs text-slate-400 space-y-2 leading-relaxed">
+            <p>Hết thời gian điểm danh: <strong className="text-slate-200">{format(state?.thoi_gian_het_han_diem_danh)}</strong></p>
+            {state?.thoi_gian_ket_thuc_thuc_te && <p>Kết thúc thực tế: <strong className="text-slate-200">{format(state.thoi_gian_ket_thuc_thuc_te)}</strong></p>}
+            <p>Phiên trình chiếu hoạt động độc lập với đăng nhập trên thiết bị khác.</p>
           </div>
-        </aside>
+        </aside>}
       </main>
-
-      {/* Early Checkout Confirmation Modal */}
-      {showConfirmModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl p-6 max-w-md w-full shadow-2xl text-white">
-            <div className="w-12 h-12 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center mx-auto mb-3">
-              <AlertTriangle className="w-6 h-6 text-amber-400" />
-            </div>
-            <h3 className="font-display font-bold text-lg text-center text-white">
-              Xác nhận mở cổng Check-out sớm
-            </h3>
-            <p className="text-xs text-slate-300 mt-2 text-center leading-relaxed">
-              Bạn đang yêu cầu mở cổng Check-out sớm hơn giờ kết thúc kế hoạch
-              (trong khung 25 phút cuối). Hành động này sẽ chốt thời gian kết thúc thực tế và ghi vết vào nhật ký kiểm toán hệ thống.
-            </p>
-            <div className="mt-4 p-3 rounded-xl bg-slate-800/80 border border-slate-700">
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Nhập từ khóa{" "}
-                <span className="text-cyan-300 font-mono font-bold">
-                  CONFIRM
-                </span>{" "}
-                hoặc <span className="text-cyan-300 font-bold">XÁC NHẬN</span>{" "}
-                để tiếp tục:
-              </label>
-              <input
-                type="text"
-                value={confirmKeyword}
-                onChange={(e) => setConfirmKeyword(e.target.value)}
-                placeholder="Nhập CONFIRM hoặc XÁC NHẬN"
-                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono text-cyan-300 outline-none focus:border-cyan-400"
-              />
-            </div>
-            <div className="flex gap-2.5 mt-5">
-              <button
-                onClick={() => setShowConfirmModal(false)}
-                className="flex-1 py-2.5 rounded-xl border border-slate-700 bg-slate-800 text-slate-300 text-sm font-semibold hover:bg-slate-750"
-              >
-                Hủy bỏ
-              </button>
-              <button
-                onClick={handleConfirmEarlyCheckout}
-                disabled={
-                  confirmKeyword.trim().toUpperCase() !== "CONFIRM" &&
-                  confirmKeyword.trim().toUpperCase() !== "XÁC NHẬN"
-                }
-                className="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-semibold shadow-md transition-colors"
-              >
-                Xác nhận mở cổng
-              </button>
-            </div>
-          </div>
+      {dialog && <dialog ref={dialogRef} onCancel={e => { if (busy) e.preventDefault(); else setDialog(null) }} onClose={() => { if (!busy) setDialog(null) }} aria-labelledby="kiosk-dialog-title" className="m-auto w-[90vw] max-w-md rounded-2xl border border-slate-600 bg-slate-900 p-6 text-white shadow-2xl backdrop:bg-black/70">
+        <AlertTriangle className="w-8 h-8 text-amber-300 mb-3" />
+        <h2 id="kiosk-dialog-title" className="text-xl font-bold">{dialog === "early" ? "Xác nhận mở Check-out sớm" : "Đóng cổng và kết thúc phiên?"}</h2>
+        <p className="text-sm text-slate-300 mt-3 leading-relaxed">{dialog === "early" ? "Thao tác sẽ đóng Check-in, chuyển sang Check-out và chốt thời gian kết thúc thực tế để tính thời lượng tham dự và tỷ lệ điểm rèn luyện. Không thể mở lại Check-in sau bước này; trường hợp cần cứu xét sử dụng chức năng điều chỉnh điểm danh. Hệ thống ghi nhận người xác nhận trong nhật ký." : "Cả hai cổng sẽ đóng và mọi phiên trình chiếu của sự kiện sẽ bị thu hồi. Khi khởi tạo lại phiên, chỉ được mở lại cổng phù hợp với giai đoạn điểm danh; Check-in không thể mở lại nếu đã chuyển sang Check-out."}</p>
+        {dialog === "early" && <div className="space-y-3 mt-4">
+          <label className="block text-sm">Nhập CONFIRM hoặc XÁC NHẬN<input autoFocus value={keyword} onChange={e => setKeyword(e.target.value)} disabled={busy} className="block w-full rounded-lg border border-slate-600 bg-slate-950 p-3 mt-2 text-white" /></label>
+          <label className="block text-sm">Lý do mở sớm (không bắt buộc)<textarea value={reason} maxLength={1000} onChange={e => setReason(e.target.value)} disabled={busy} className="block w-full rounded-lg border border-slate-600 bg-slate-950 p-3 mt-2 text-white" /></label>
+        </div>}
+        {actionError && <p role="alert" className="text-sm text-red-200 mt-3">{actionError}</p>}
+        <div className="flex gap-3 mt-5">
+          <button disabled={busy} onClick={() => setDialog(null)} className="flex-1 rounded-lg bg-slate-700 px-4 py-3 text-sm font-semibold">Hủy</button>
+          <button onClick={() => void confirm()} disabled={busy || (dialog === "early" && !["CONFIRM", "XÁC NHẬN"].includes(keyword.trim().toUpperCase()))} className="flex-1 rounded-lg bg-amber-400 px-4 py-3 text-sm font-bold text-slate-950 disabled:opacity-40">{busy ? "Đang xử lý…" : "Xác nhận"}</button>
         </div>
-      )}
+      </dialog>}
     </div>
   )
 }

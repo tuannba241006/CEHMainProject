@@ -2,12 +2,41 @@ import { api } from "../client"
 import type { Participant, StaffAssignment, TicketStatus } from "../../data/contract"
 import type { ApiEnvelope, PaginationMeta } from "./auth.service"
 
-export interface KioskTotpData {
+export interface KioskStateData {
   ma_su_kien: number
   ten_su_kien: string
-  che_do_hien_tai: "DONG" | "CHECK_IN" | "CHECK_OUT"
+  ten_phong: string | null
+  trang_thai: string
+  thoi_gian_bat_dau: string
+  thoi_gian_ket_thuc: string
+  thoi_gian_ket_thuc_thuc_te: string | null
+  thoi_gian_mo_cong_check_in: string | null
+  thoi_gian_het_han_diem_danh: string
   cong_check_in_mo: boolean
   cong_check_out_mo: boolean
+  da_dong_cong_thu_cong: boolean
+  next_transition_at: string | null
+  allowed_actions: {
+    start_session: boolean
+    close_gates: boolean
+    check_in: { allowed: boolean; available_at: string; reason: string | null }
+    check_out: { allowed: boolean; available_at: string; reason: string | null; confirmation_required: boolean }
+  }
+}
+
+export interface KioskSessionData {
+  ma_phien_kiosk: number
+  kiosk_token: string
+  thoi_gian_het_han: string
+  kiosk: KioskStateData
+}
+
+export interface KioskTotpData extends KioskStateData {
+  ma_phien_kiosk: number
+  thoi_gian_het_han: string
+  che_do_hien_tai: "DONG" | "CHECK_IN" | "CHECK_OUT"
+  manual_code: string
+  /** Legacy response alias for manual_code. */
   totp_code: string
   qr_payload: string
   chu_ky_giay: number
@@ -30,6 +59,17 @@ export interface StaffScanData {
   ti_le_drl: number | null
 }
 
+export interface StaffEventSummary {
+  ma_su_kien: number
+  registered: number
+  checked_in: number
+  checked_out: number
+  can_check_in: boolean
+  can_check_out: boolean
+  check_in_reason: string | null
+  check_out_reason: string | null
+}
+
 export interface StaffEventOption {
   ma_su_kien: number
   ten_su_kien: string
@@ -37,6 +77,8 @@ export interface StaffEventOption {
 
 export interface SelfAttendancePayload {
   ma_su_kien: number
+  manual_code?: string
+  qr_token?: string
   totp_code?: string
   dynamic_totp_code?: string
 }
@@ -103,21 +145,25 @@ export type ManualOverrideData = Pick<
 > & { ma_thiet_bi_nghi_van: string | null }
 
 export const attendanceService = {
+  kioskStatus: (eventId: number | string) =>
+    api.get<ApiEnvelope<KioskStateData>>(`/events/${eventId}/kiosk/status`),
   startKiosk: (eventId: number | string) =>
-    api.post<ApiEnvelope<{ kiosk_token: string }>>(
+    api.post<ApiEnvelope<KioskSessionData>>(
       `/events/${eventId}/kiosk/start`,
     ),
   totpStream: (kioskToken: string) =>
     api.get<ApiEnvelope<KioskTotpData>>("/kiosk/totp-stream", { kioskToken }),
   openCheckin: (eventId: number | string) =>
-    api.post<ApiEnvelope<unknown>>(`/events/${eventId}/kiosk/open-checkin`),
+    api.post<ApiEnvelope<{ kiosk: KioskStateData }>>(`/events/${eventId}/kiosk/open-checkin`),
   openCheckout: (eventId: number | string, payload?: unknown) =>
-    api.post<ApiEnvelope<unknown>>(
+    api.post<ApiEnvelope<{ kiosk: KioskStateData }>>(
       `/events/${eventId}/kiosk/open-checkout`,
       payload,
     ),
   closeGates: (eventId: number | string) =>
-    api.post<ApiEnvelope<unknown>>(`/events/${eventId}/kiosk/close-gates`),
+    api.post<ApiEnvelope<{ kiosk: KioskStateData }>>(`/events/${eventId}/kiosk/close-gates`),
+  staffSummary: (eventId: number | string) =>
+    api.get<ApiEnvelope<StaffEventSummary>>(`/staff/events/${eventId}/summary`),
   myStaffEvents: () =>
     api.get<ApiEnvelope<StaffEventOption[]>>("/staff/my-events"),
   staffScan: (payload: {
@@ -155,10 +201,10 @@ export const attendanceService = {
       "/attendance/manual-override",
       payload,
     ),
-  staff: (eventId: number | string) =>
-    api.get<ApiEnvelope<StaffAssignment[]>>(`/events/${eventId}/staff`),
+  staff: (eventId: number | string, query?: Record<string, string | number>) =>
+    api.get<ApiEnvelope<StaffAssignment[]> & { meta?: PaginationMeta }>(`/events/${eventId}/staff`, { query }),
   assignStaff: (eventId: number | string, danh_sach_mssv: string[]) =>
-    api.post<ApiEnvelope<StaffAssignment[]>>(`/events/${eventId}/staff`, {
+    api.post<ApiEnvelope<{ da_phan_cong: StaffAssignment[]; loi: { mssv: string; ly_do: string }[] }>>(`/events/${eventId}/staff`, {
       danh_sach_mssv,
     }),
   revokeStaff: (eventId: number | string, userId: number | string) =>
