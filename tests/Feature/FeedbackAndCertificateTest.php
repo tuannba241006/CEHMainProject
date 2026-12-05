@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Http\Resources\TicketResource;
 use App\Models\ChungNhan;
 use App\Models\ChuyenDe;
 use App\Models\DangKy;
@@ -15,6 +16,7 @@ use Carbon\Carbon;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class FeedbackAndCertificateTest extends TestCase
@@ -97,6 +99,81 @@ class FeedbackAndCertificateTest extends TestCase
             'hoat_dong' => true,
             'dong_y_nghi_dinh_13' => true,
         ]);
+    }
+
+    #[DataProvider('feedbackBoundaries')]
+    public function test_feedback_deadline_is_exclusive_in_api_and_ticket_resource(bool $grace, int $offset, int $status): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-04 12:00:00'));
+        try {
+            $event = $this->createCompletedEvent($grace ? 72 : 48);
+            $ticket = $this->createTicket($event, $this->studentA);
+            if ($grace) {
+                $ticket->update(['han_an_han_feedback' => now()]);
+            }
+            $this->travel($offset)->seconds();
+            $resource = (new TicketResource($ticket->fresh(['suKien'])))->resolve();
+            $this->assertSame($status === 201, $resource['co_the_feedback']);
+            $this->actingAs($this->studentA)->postJson("/api/v1/events/{$event->getKey()}/feedback", [
+                'diem_noi_dung' => 5, 'diem_dien_gia' => 4, 'diem_to_chuc' => 5,
+            ])->assertStatus($status);
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    public static function feedbackBoundaries(): array
+    {
+        return [
+            'normal before' => [false, -1, 201], 'normal exact' => [false, 0, 409], 'normal after' => [false, 1, 409],
+            'grace before' => [true, -1, 201], 'grace exact' => [true, 0, 409], 'grace after' => [true, 1, 409],
+        ];
+    }
+
+    public function test_lock_waits_for_unsubmitted_eligible_grace_and_allows_immediate_lock_after_submission(): void
+    {
+        $event = $this->createCompletedEvent(72);
+        $ticket = $this->createTicket($event, $this->studentA);
+        $ticket->update(['han_an_han_feedback' => now()->addHours(24)]);
+        $this->actingAs($this->admin)->postJson("/api/v1/events/{$event->getKey()}/drl/lock")
+            ->assertConflict()->assertJsonPath('error', 'FEEDBACK_GRACE_ACTIVE');
+        $this->assertFalse($event->fresh()->da_chot_drl);
+        $this->actingAs($this->studentA)->postJson("/api/v1/events/{$event->getKey()}/feedback", [
+            'diem_noi_dung' => 5, 'diem_dien_gia' => 4, 'diem_to_chuc' => 5,
+        ])->assertCreated();
+        $this->actingAs($this->admin)->postJson("/api/v1/events/{$event->getKey()}/drl/lock")->assertOk();
+        $this->assertTrue($event->fresh()->da_chot_drl);
+    }
+
+    public function test_locked_event_rejects_feedback_and_grace_until_admin_unlocks(): void
+    {
+        $event = $this->createCompletedEvent(72);
+        $ticket = $this->createTicket($event, $this->studentA);
+        $ticket->update(['han_an_han_feedback' => now()->addDay()]);
+        $event->update(['da_chot_drl' => true, 'thoi_gian_chot_drl' => now()]);
+        $this->actingAs($this->studentA)->postJson("/api/v1/events/{$event->getKey()}/feedback", [
+            'diem_noi_dung' => 5, 'diem_dien_gia' => 4, 'diem_to_chuc' => 5,
+        ])->assertConflict()->assertJsonPath('error', 'DRL_LOCKED');
+        $this->assertFalse($ticket->fresh()->da_feedback);
+        $this->actingAs($this->admin)->postJson("/api/v1/admin/tickets/{$ticket->getKey()}/feedback-grace", ['ly_do' => 'Mở ân hạn để cứu xét điểm danh'])
+            ->assertConflict()->assertJsonPath('error', 'DRL_LOCKED');
+        $this->actingAs($this->admin)->postJson("/api/v1/events/{$event->getKey()}/drl/unlock", ['ly_do' => 'Mở khóa để cứu xét điểm danh'])->assertOk();
+        $this->actingAs($this->admin)->postJson("/api/v1/admin/tickets/{$ticket->getKey()}/feedback-grace", ['ly_do' => 'Mở ân hạn để cứu xét điểm danh'])->assertOk();
+    }
+
+    public function test_exact_normal_deadline_can_lock_and_expired_or_ineligible_grace_does_not_block(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-04 12:00:00'));
+        try {
+            $event = $this->createCompletedEvent(48);
+            $ticket = $this->createTicket($event, $this->studentA);
+            $ticket->update(['han_an_han_feedback' => now()]);
+            $ineligible = $this->createTicket($event, $this->studentB, tiLeDrl: 0);
+            $ineligible->update(['han_an_han_feedback' => now()->addDay()]);
+            $this->actingAs($this->admin)->postJson("/api/v1/events/{$event->getKey()}/drl/lock")->assertOk();
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 
     /**
@@ -726,7 +803,7 @@ class FeedbackAndCertificateTest extends TestCase
         $response->assertStatus(200)
             ->assertHeader('content-type', 'application/pdf');
 
-        $this->assertStringStartsWith('%PDF-1.4', $response->getContent());
+        $this->assertMatchesRegularExpression('/^%PDF-1\.[4-7]/', $response->getContent());
     }
 
     /**

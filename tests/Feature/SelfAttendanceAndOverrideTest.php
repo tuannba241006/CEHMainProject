@@ -11,6 +11,7 @@ use App\Models\SuKien;
 use App\Models\User;
 use App\Services\AttendanceOverrideService;
 use App\Services\CryptoService;
+use App\Services\KioskSessionService;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -101,7 +102,7 @@ class SelfAttendanceAndOverrideTest extends TestCase
             'diem_drl_du_kien' => 5,
             'trang_thai' => 'PUBLISHED',
             'cong_check_in_mo' => true,
-            'cong_check_out_mo' => true,
+            'cong_check_out_mo' => false,
         ]);
         $this->ticket = $this->ticketFor($this->student);
         $this->kiosk = PhienKiosk::create([
@@ -163,18 +164,18 @@ class SelfAttendanceAndOverrideTest extends TestCase
         ]);
     }
 
-    /** @test Target: UC-OPS-03 EX.4. TOTP older than 60 seconds returns 400 TOTP_INVALID. */
-    public function test_self_check_in_blocks_expired_totp_over_60_seconds(): void
+    /** @test Target: UC-OPS-03 EX.4. Code after the 2-second grace returns 400 TOTP_INVALID. */
+    public function test_self_check_in_blocks_expired_code_after_grace(): void
     {
         $code = $this->totp();
-        $this->travel(61)->seconds();
+        $this->travel(12)->seconds();
 
         $this->scan($this->student, self::CHECK_IN, code: $code)->assertBadRequest()->assertJsonPath('error', 'TOTP_INVALID');
         $this->assertTicket($this->ticket, ['trang_thai' => 'DaDangKy', 'ma_thiet_bi_check_in' => null]);
     }
 
     /** @test Target: UC-OPS-03 step 4. Accept the immediately previous step for network delay. */
-    public function test_self_check_in_accepts_previous_totp_window(): void
+    public function test_self_check_in_accepts_previous_code_only_during_grace(): void
     {
         $this->scan($this->student, self::CHECK_IN, code: $this->totp(-1))->assertOk();
     }
@@ -186,7 +187,7 @@ class SelfAttendanceAndOverrideTest extends TestCase
         $code = match ($scenario) {
             'future' => $this->totp(1),
             'format' => '12abc6',
-            'invalid' => '000000',
+            'invalid' => 'AAAAAAAA',
             default => $this->totp(),
         };
         if ($scenario === 'revoked') {
@@ -200,11 +201,104 @@ class SelfAttendanceAndOverrideTest extends TestCase
         $this->assertTicket($this->ticket, ['trang_thai' => 'DaDangKy', 'da_check_in' => false]);
     }
 
+    public function test_stream_matches_independent_credentials_and_rotates_every_ten_seconds(): void
+    {
+        $service = app(KioskSessionService::class);
+        $first = $service->totp($this->kiosk->fresh());
+        $this->assertSame(10, $first['chu_ky_giay']);
+        $this->assertSame($this->totp(), $first['manual_code']);
+        $this->assertSame($this->signedQr(), $first['qr_payload']);
+        $this->travel(9)->seconds();
+        $this->assertSame($first['manual_code'], $service->totp($this->kiosk->fresh())['manual_code']);
+        $this->travel(1)->seconds();
+        $next = $service->totp($this->kiosk->fresh());
+        $this->assertNotSame($first['manual_code'], $next['manual_code']);
+        $this->assertNotSame($first['qr_payload'], $next['qr_payload']);
+        $this->assertSame($this->totp(), $next['manual_code']);
+        $this->assertSame($this->signedQr(), $next['qr_payload']);
+    }
+
+    #[DataProvider('codeExpiryBoundaries')]
+    public function test_manual_and_signed_qr_enforce_exact_expiry(string $kind, int $milliseconds, bool $accepted): void
+    {
+        $code = $kind === 'qr' ? $this->signedQr() : $this->totp();
+        $this->travelTo(now()->addMilliseconds($milliseconds));
+        $payload = ['ma_su_kien' => $this->event->getKey(), $kind === 'qr' ? 'qr_token' : 'manual_code' => $code];
+        $response = $this->actingAs($this->student)->postJson(self::CHECK_IN, $payload, ['X-Device-Id' => self::DEVICE]);
+        if ($accepted) {
+            $response->assertOk();
+        } else {
+            $response->assertBadRequest()->assertJsonPath('error', 'TOTP_INVALID');
+            $this->assertTicket($this->ticket, ['trang_thai' => 'DaDangKy', 'da_check_in' => false]);
+        }
+    }
+
+    public static function codeExpiryBoundaries(): array
+    {
+        $cases = [];
+        foreach (['manual', 'qr'] as $kind) {
+            foreach ([9999 => true, 10000 => true, 11999 => true, 12000 => false, 19999 => false, 20000 => false] as $milliseconds => $accepted) {
+                $cases["{$kind} at {$milliseconds}ms"] = [$kind, $milliseconds, $accepted];
+            }
+        }
+
+        return $cases;
+    }
+
+    public function test_manual_code_accepts_lowercase_grouping_and_rejects_old_six_digits(): void
+    {
+        $this->scan($this->student, self::CHECK_IN, code: '123456')->assertUnprocessable();
+        $code = strtolower($this->totp());
+        $this->actingAs($this->student)->postJson(self::CHECK_IN, [
+            'ma_su_kien' => $this->event->getKey(),
+            'manual_code' => substr($code, 0, 4).' - '.substr($code, 4),
+        ], ['X-Device-Id' => self::DEVICE])->assertOk();
+    }
+
+    public function test_qr_binds_signature_event_session_and_attendance_mode(): void
+    {
+        $qr = $this->signedQr();
+        $parts = explode('.', $qr);
+        $tampered = $parts;
+        $tampered[5][0] = $parts[5][0] === 'A' ? 'B' : 'A';
+        $wrongSession = $parts;
+        $wrongSession[2] = (string) ($this->kiosk->getKey() + 1);
+        $wrongEvent = $parts;
+        $wrongEvent[1] = (string) ($this->event->getKey() + 1);
+        foreach ([$this->signedQr('OUT'), implode('.', $tampered), implode('.', $wrongSession), implode('.', $wrongEvent)] as $invalid) {
+            $this->actingAs($this->student)->postJson(self::CHECK_IN, [
+                'ma_su_kien' => $this->event->getKey(), 'qr_token' => $invalid,
+            ], ['X-Device-Id' => self::DEVICE])->assertBadRequest()->assertJsonPath('error', 'TOTP_INVALID');
+        }
+        $this->actingAs($this->student)->postJson(self::CHECK_IN, [
+            'ma_su_kien' => $this->event->getKey(), 'qr_token' => $qr, 'manual_code' => $this->totp(),
+        ], ['X-Device-Id' => self::DEVICE])->assertUnprocessable();
+        $this->actingAs($this->student)->postJson(self::CHECK_IN, [
+            'ma_su_kien' => $this->event->getKey(), 'qr_token' => $qr,
+        ], ['X-Device-Id' => self::DEVICE])->assertOk();
+        $this->beginCheckout();
+        $this->actingAs($this->student)->postJson(self::CHECK_OUT, [
+            'ma_su_kien' => $this->event->getKey(), 'qr_token' => $qr,
+        ], ['X-Device-Id' => self::DEVICE])->assertBadRequest();
+        $this->actingAs($this->student)->postJson(self::CHECK_OUT, [
+            'ma_su_kien' => $this->event->getKey(), 'qr_token' => $this->signedQr('OUT'),
+        ], ['X-Device-Id' => self::DEVICE])->assertOk();
+    }
+
+    private function signedQr(string $mode = 'IN'): string
+    {
+        $counter = intdiv(now()->timestamp, 10);
+        $payload = "CEH2K.{$this->event->getKey()}.{$this->kiosk->getKey()}.{$mode}.{$counter}";
+        $signature = rtrim(strtr(base64_encode(hash_hmac('sha256', $payload, self::SECRET, true)), '+/', '-_'), '=');
+
+        return $payload.'.'.$signature;
+    }
+
     public static function invalidKioskCodes(): array
     {
         return [
             'next window' => ['future', 400, 'TOTP_INVALID'],
-            'wrong six digits' => ['invalid', 400, 'TOTP_INVALID'],
+            'wrong eight characters' => ['invalid', 400, 'TOTP_INVALID'],
             'malformed code' => ['format', 422, 'VALIDATION_FAILED'],
             'revoked kiosk' => ['revoked', 400, 'TOTP_INVALID'],
             'expired kiosk at exact boundary' => ['expired', 400, 'TOTP_INVALID'],
@@ -238,6 +332,7 @@ class SelfAttendanceAndOverrideTest extends TestCase
     public function test_self_check_out_rejects_wrong_device_without_writing_attendance(): void
     {
         $this->scan($this->student, self::CHECK_IN)->assertOk();
+        $this->beginCheckout();
         $this->scan($this->student, self::CHECK_OUT, 'changed-device')->assertForbidden()->assertJsonPath('error', 'DEVICE_ALREADY_USED');
         $this->scan($this->student, self::CHECK_OUT, 'second-changed-device')->assertForbidden()->assertJsonPath('error', 'DEVICE_ALREADY_USED');
 
@@ -256,6 +351,7 @@ class SelfAttendanceAndOverrideTest extends TestCase
             'trang_thai' => 'DaCheckIn', 'da_check_in' => true, 'thoi_gian_check_in' => now(),
         ]);
         $this->checkInAt(now(), null);
+        $this->beginCheckout();
         $this->scan($this->student, self::CHECK_OUT)->assertOk();
 
         $this->scan($other, self::CHECK_OUT)->assertForbidden()->assertJsonPath('error', 'DEVICE_ALREADY_USED');
@@ -268,8 +364,8 @@ class SelfAttendanceAndOverrideTest extends TestCase
             'nghi_van_gian_lan' => true, 'ma_thiet_bi_nghi_van' => self::DEVICE,
         ]);
         $third = $this->user();
-        $this->ticketFor($third);
-        $this->scan($third, self::CHECK_IN)->assertForbidden()->assertJsonPath('error', 'DEVICE_ALREADY_USED');
+        $this->ticketFor($third, ['trang_thai' => 'DaCheckIn', 'da_check_in' => true, 'thoi_gian_check_in' => now()]);
+        $this->scan($third, self::CHECK_OUT)->assertForbidden()->assertJsonPath('error', 'DEVICE_ALREADY_USED');
     }
 
     /** @test Target: UC-OPS-02/03. An HMAC Staff Check-in without a device permits a fresh Check-out device. */
@@ -284,6 +380,7 @@ class SelfAttendanceAndOverrideTest extends TestCase
         $this->assertTicket($ticket, ['trang_thai' => 'DaCheckIn', 'ma_thiet_bi_check_in' => null]);
 
         $this->travel(108)->minutes();
+        $this->beginCheckout();
         $this->scan($this->student, self::CHECK_OUT)->assertOk()->assertJsonPath('data.thoi_luong_tham_du_phut', 108);
         $this->assertTicket($ticket, ['trang_thai' => 'DaCheckOut', 'ma_thiet_bi_check_out' => self::DEVICE]);
     }
@@ -295,6 +392,7 @@ class SelfAttendanceAndOverrideTest extends TestCase
         $this->event->update(['thoi_gian_ket_thuc_thuc_te' => now()->addMinutes(100)]);
         $this->checkInAt(now()->subMinutes(10));
         $this->travel($seconds)->seconds();
+        $this->beginCheckout();
 
         $response = $this->scan($this->student, self::CHECK_OUT)->assertOk()->assertExactJson([
             'success' => true,
@@ -335,6 +433,9 @@ class SelfAttendanceAndOverrideTest extends TestCase
     {
         $other = $this->user();
         foreach ([self::CHECK_IN, self::CHECK_OUT] as $path) {
+            if ($path === self::CHECK_OUT) {
+                $this->beginCheckout();
+            }
             $this->scan($other, $path)->assertNotFound()->assertJsonPath('error', 'NOT_FOUND');
         }
         $this->assertTicket($this->ticket, ['trang_thai' => 'DaDangKy']);
@@ -343,9 +444,9 @@ class SelfAttendanceAndOverrideTest extends TestCase
     /** @test Target: UC-OPS-03 EX.3. Reject checkout before check-in and reject replay of both scans. */
     public function test_self_attendance_rejects_invalid_transitions_and_replays(): void
     {
-        $this->scan($this->student, self::CHECK_OUT)->assertConflict()->assertJsonPath('error', 'NOT_CHECKED_IN');
         $this->scan($this->student, self::CHECK_IN)->assertOk();
         $this->scan($this->student, self::CHECK_IN)->assertConflict()->assertJsonPath('error', 'ALREADY_CHECKED_IN');
+        $this->beginCheckout();
         $this->scan($this->student, self::CHECK_OUT)->assertOk();
         $this->travel(5)->minutes();
         $this->scan($this->student, self::CHECK_OUT, 'retry-device')->assertConflict()->assertJsonPath('error', 'TICKET_ALREADY_USED');
@@ -353,6 +454,13 @@ class SelfAttendanceAndOverrideTest extends TestCase
             'trang_thai' => 'DaCheckOut', 'thoi_gian_check_out' => now()->subMinutes(5)->toDateTimeString(),
             'ma_thiet_bi_check_out' => self::DEVICE, 'nghi_van_gian_lan' => false,
         ]);
+    }
+
+    public function test_checkout_phase_still_requires_a_prior_checkin(): void
+    {
+        $this->beginCheckout();
+        $this->scan($this->student, self::CHECK_OUT)->assertConflict()->assertJsonPath('error', 'NOT_CHECKED_IN');
+        $this->assertTicket($this->ticket, ['trang_thai' => 'DaDangKy', 'da_check_in' => false, 'da_check_out' => false]);
     }
 
     /** @test Target: UC-OPS-03 EX.4. Both closed gates and ineligible event state return GATE_CLOSED. */
@@ -599,15 +707,22 @@ class SelfAttendanceAndOverrideTest extends TestCase
         ]);
     }
 
+    private function beginCheckout(): void
+    {
+        $this->event->update(['cong_check_in_mo' => false, 'cong_check_out_mo' => true]);
+    }
+
     private function totp(int $steps = 0): string
     {
-        // RFC 6238 test secret in ASCII, independent of application code.
-        $counter = intdiv(now()->timestamp, 30) + $steps;
-        $mac = hash_hmac('sha1', pack('J', $counter), self::SECRET, true);
-        $offset = ord($mac[19]) & 15;
-        $number = unpack('N', substr($mac, $offset, 4))[1] & 0x7FFFFFFF;
+        // Independent 40-bit manual-code vector from the fixed test key.
+        $counter = intdiv(now()->timestamp, 10) + $steps;
+        $mode = $this->event->fresh()->cong_check_out_mo ? 'OUT' : 'IN';
+        $payload = "CEH2M.{$this->event->getKey()}.{$this->kiosk->getKey()}.{$mode}.{$counter}";
+        $hex = substr(hash_hmac('sha256', $payload, self::SECRET), 0, 10);
+        $bits = str_pad(base_convert($hex, 16, 2), 40, '0', STR_PAD_LEFT);
+        $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
-        return sprintf('%06d', $number % 1000000);
+        return implode('', array_map(fn ($chunk) => $alphabet[bindec($chunk)], str_split($bits, 5)));
     }
 
     private function scanPayload(?string $code = null): array

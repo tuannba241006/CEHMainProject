@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\BusinessException;
+use App\Mail\EventEmergencyMailable;
 use App\Models\DangKy;
 use App\Models\SuKien;
 use App\Models\User;
@@ -11,6 +12,7 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 
 class TicketCancellationService
 {
@@ -148,6 +150,12 @@ class TicketCancellationService
                 'HE_THONG',
                 '/my-tickets'
             );
+
+            Mail::to($user->email)->queue((new EventEmergencyMailable(
+                $user->ho_ten,
+                '[Campus Event Hub] Xác nhận hủy vé: '.$suKien->ten_su_kien,
+                "Bạn đã hủy vé tham dự sự kiện '{$suKien->ten_su_kien}'. Lý do: {$reason}"
+            ))->afterCommit());
 
             return $lockedTicket->fresh(['suKien.phongHoiTruong', 'chungNhan']);
         });

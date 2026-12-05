@@ -100,15 +100,15 @@ class EventSmartActionService
                     ->copy()
                     ->addHours(48);
 
-                $withinDeadline = $now->lte($deadline);
+                $withinDeadline = $now->lt($deadline);
 
                 // Hoac dang trong thoi gian an han.
                 $withinGrace = (
                     $ticket->han_an_han_feedback
-                    && $now->lte($ticket->han_an_han_feedback)
+                    && $now->lt($ticket->han_an_han_feedback)
                 );
 
-                if ($withinDeadline || $withinGrace) {
+                if (! $event->da_chot_drl && ($withinDeadline || $withinGrace)) {
                     return $this->action(
                         'LAM_FEEDBACK_NHAN_CERT',
                         'Làm khảo sát Feedback / Xem chứng nhận',
@@ -116,6 +116,11 @@ class EventSmartActionService
                         $extra
                     );
                 }
+            }
+
+            if ($validAttendance && ! $ticket->da_feedback && $event->da_chot_drl) {
+                return $this->action('LAM_FEEDBACK_NHAN_CERT', 'Danh sách ĐRL đã khóa chốt, cần Admin mở khóa để cứu xét', false,
+                    ['ma_dang_ky' => (int) $ticket->ma_dang_ky]);
             }
 
             return $this->action(
@@ -201,7 +206,9 @@ class EventSmartActionService
             && $waitlist->trang_thai === 'OFFERED'
             && (
                 ! $waitlist->han_chot_xac_nhan
-                || $now->gt($waitlist->han_chot_xac_nhan)
+                || $now->gte($waitlist->han_chot_xac_nhan)
+                || $now->gte($event->thoi_gian_bat_dau->copy()->subHours(2))
+                || $event->trang_thai !== 'PUBLISHED'
             )
         ) {
             return $this->action(
@@ -219,7 +226,7 @@ class EventSmartActionService
             $waitlist
             && $waitlist->trang_thai === 'OFFERED'
             && $waitlist->han_chot_xac_nhan
-            && $now->lte($waitlist->han_chot_xac_nhan)
+            && $now->lt($waitlist->han_chot_xac_nhan)
         ) {
             $remainingSeconds = max(
                 0,

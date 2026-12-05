@@ -28,6 +28,13 @@ class EventCardResource extends JsonResource
 
         return [
             'ma_su_kien' => (int) $this->ma_su_kien,
+            'ma_don_vi_to_chuc' => (int) $this->ma_don_vi_to_chuc,
+            'ma_khoa_quan_ly' => ($this->donViHost ?? $this->donViToChuc)?->loai_don_vi === 'Khoa'
+                ? (int) $this->ma_don_vi_to_chuc
+                : ($this->donViHost ?? $this->donViToChuc)?->ma_don_vi_cha,
+            'danh_sach_ma_dong_to_chuc' => $this->relationLoaded('dongToChucs')
+                ? $this->dongToChucs->pluck('ma_don_vi_to_chuc')->map(fn ($id) => (int) $id)->values()->all()
+                : [],
             'ten_su_kien' => (string) $this->ten_su_kien,
             'anh_bia' => $this->anh_bia,
             'dien_gia' => $this->dien_gia,

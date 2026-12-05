@@ -165,7 +165,7 @@ class WaitlistService
                 'trang_thai' => 'WAITING',
                 'thoi_gian_dang_ky' => now(),
             ]);
-        });
+        }, 3);
     }
 
     /**
@@ -175,7 +175,7 @@ class WaitlistService
     public function offerNext(int $eventId, Carbon $now): ?HangDoiWaitlist
     {
         $event = SuKien::query()->where('ma_su_kien', $eventId)->firstOrFail();
-        if ($event->khong_gioi_han_slot) {
+        if ($event->khong_gioi_han_slot || ! in_array($event->trang_thai, ['PUBLISHED', 'HAPPENING'], true)) {
             return null;
         }
 
@@ -246,7 +246,7 @@ class WaitlistService
         $now ??= now();
         $candidateIds = HangDoiWaitlist::query()
             ->where('trang_thai', 'OFFERED')
-            ->where('han_chot_xac_nhan', '<', $now)
+            ->where('han_chot_xac_nhan', '<=', $now)
             ->orderBy('ma_su_kien')
             ->orderBy('id')
             ->pluck('id');
@@ -259,6 +259,10 @@ class WaitlistService
                     return false;
                 }
 
+                // Updating the waitlist also takes a shared FK lock on tai_khoan.
+                // Acquire the owner before the event, as claim/join/decline do.
+                User::query()->whereKey($snapshot->ma_tai_khoan)->lockForUpdate()->firstOrFail();
+
                 $event = SuKien::query()
                     ->where('ma_su_kien', $snapshot->ma_su_kien)
                     ->lockForUpdate()
@@ -268,7 +272,7 @@ class WaitlistService
                 }
 
                 $entry = HangDoiWaitlist::query()->whereKey($entryId)->lockForUpdate()->first();
-                if (! $entry || $entry->trang_thai !== 'OFFERED' || ! $entry->han_chot_xac_nhan || ! $entry->han_chot_xac_nhan->lt($now)) {
+                if (! $entry || $entry->trang_thai !== 'OFFERED' || ! $entry->han_chot_xac_nhan || ! $entry->han_chot_xac_nhan->lte($now)) {
                     return false;
                 }
 
@@ -281,7 +285,7 @@ class WaitlistService
                 $this->offerNext((int) $event->ma_su_kien, $now);
 
                 return true;
-            });
+            }, 3);
 
             $expired += (int) $didExpire;
         }
@@ -325,7 +329,7 @@ class WaitlistService
             $this->releaseSlotAfterOfferExit($event, $now, $cutoff);
 
             return $entry->fresh(['suKien.phongHoiTruong']);
-        });
+        }, 3);
     }
 
     /**
@@ -368,21 +372,18 @@ class WaitlistService
 
             $now = now();
             $cutoff = $event->thoi_gian_bat_dau->copy()->subHours(2);
-            if ($entry->han_chot_xac_nhan && $now->gt($entry->han_chot_xac_nhan)) {
-                if ($now->lt($cutoff)) {
-                    $entry->trang_thai = 'EXPIRED';
-                    $entry->save();
-                    $this->offerNext((int) $event->ma_su_kien, $now);
-
-                    return ['ticket' => null, 'entry' => $entry, 'error' => [
-                        'code' => 'OFFER_EXPIRED',
-                        'message' => 'Suất vé giữ chỗ đã hết thời hạn xác nhận và được chuyển cho người kế tiếp.',
-                    ]];
-                }
+            if ($event->trang_thai !== 'PUBLISHED' || $event->khong_gioi_han_slot) {
+                return ['ticket' => null, 'entry' => $entry, 'error' => [
+                    'code' => 'WAITLIST_CLOSED', 'message' => 'Sự kiện không còn cho phép nhận suất chờ.',
+                ]];
+            }
+            if (! $entry->han_chot_xac_nhan || $now->gte($entry->han_chot_xac_nhan) || $now->gte($cutoff)) {
+                $entry->trang_thai = 'EXPIRED';
+                $entry->save();
+                $this->releaseSlotAfterOfferExit($event, $now, $cutoff);
 
                 return ['ticket' => null, 'entry' => $entry, 'error' => [
-                    'code' => 'OFFER_EXPIRED',
-                    'message' => 'Suất vé giữ chỗ đã hết thời hạn xác nhận (đã chạm mốc đóng đăng ký trước 2 giờ).',
+                    'code' => 'OFFER_EXPIRED', 'message' => 'Suất giữ chỗ đã hết hạn hoặc đã đến giờ đóng đăng ký.',
                 ]];
             }
 
@@ -465,7 +466,7 @@ class WaitlistService
             }
 
             return ['ticket' => $ticket, 'entry' => $entry, 'error' => null];
-        });
+        }, 3);
     }
 
     /**
@@ -528,7 +529,7 @@ class WaitlistService
                 }
 
                 return true;
-            });
+            }, 3);
 
             $closedEvents += (int) $closed;
         }
