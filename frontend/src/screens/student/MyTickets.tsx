@@ -658,10 +658,20 @@ export default function MyTickets({
                     <div className="flex items-center gap-2">
                       {ticket.status === "pending" && (
                         <>
+                          {!canCancel(ticket, nowMs) && (
+                            <span className="text-[11px] font-medium text-slate-400">
+                              Khóa hủy (&lt;4h)
+                            </span>
+                          )}
                           <button
                             onClick={() => setShowCancelModal(ticket)}
                             disabled={!canCancel(ticket, nowMs)}
-                            className="px-3 py-2 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                            title={
+                              canCancel(ticket, nowMs)
+                                ? undefined
+                                : "Đã khóa hủy vé trong vòng 4 giờ trước khi sự kiện bắt đầu"
+                            }
+                            className="px-3 py-2 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer disabled:text-slate-400 disabled:opacity-60 disabled:hover:bg-transparent disabled:cursor-not-allowed"
                           >
                             Hủy vé
                           </button>
