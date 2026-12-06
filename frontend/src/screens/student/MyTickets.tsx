@@ -849,37 +849,23 @@ export default function MyTickets({
       {/* Centered Web Cancel Confirm Modal */}
       {showCancelModal && (
         <Modal open title="Xác nhận hủy đăng ký" onClose={() => { if (!cancelling) setShowCancelModal(null) }}>
-          <div
-            className="bg-white rounded-3xl w-full max-w-sm p-6 sm:p-8 shadow-2xl border border-slate-100"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto mb-4">
-              <svg
-                className="w-6 h-6"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={2}
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z"
-                />
-              </svg>
+          <div className="space-y-4">
+            <div className="flex items-start gap-3 rounded-2xl border border-rose-100 bg-rose-50/70 p-4">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-600">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-900 leading-snug">
+                  {showCancelModal.eventTitle}
+                </p>
+                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                  Bạn có chắc muốn hủy vé này? Suất tham gia sẽ được nhường lại cho
+                  sinh viên khác trong danh sách chờ.
+                </p>
+              </div>
             </div>
 
-            <h3 className="font-display font-bold text-lg text-slate-900 text-center mb-2">
-              Xác nhận hủy đăng ký
-            </h3>
-            <p className="text-xs font-semibold text-slate-700 text-center mb-1">
-              {showCancelModal.eventTitle}
-            </p>
-            <p className="text-xs text-slate-500 text-center mb-6">
-              Bạn có chắc muốn hủy vé này? Suất tham gia sẽ được nhường lại cho
-              sinh viên khác trong danh sách chờ.
-            </p>
-            <label className="block mb-4">
+            <label className="block">
               <span className="block text-xs font-semibold text-slate-600 mb-1.5">
                 Lý do hủy vé
               </span>
@@ -888,18 +874,18 @@ export default function MyTickets({
                 onChange={(event) => setCancelReason(event.target.value)}
                 rows={3}
                 placeholder="Nhập lý do để Ban tổ chức đối soát..."
-                className="w-full p-3 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo"
+                className="w-full p-3 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo focus:ring-2 focus:ring-indigo/20"
               />
-              <span className="block text-[11px] text-slate-400 mt-1">
+              <span className="block text-[11px] text-slate-400 mt-1.5">
                 Chỉ vé chưa sử dụng và trước giờ bắt đầu ít nhất 4 giờ mới được hủy.
               </span>
             </label>
 
-            <div className="flex gap-3">
+            <div className="flex gap-3 pt-1">
               <button
                 onClick={() => setShowCancelModal(null)}
                 disabled={cancelling}
-                className="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                className="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
               >
                 Giữ vé
               </button>
@@ -1073,33 +1059,18 @@ function AfterEvent({
   }
 
   return (
-    <Modal open title="Kết quả sau sự kiện" onClose={onClose}>
-      <div
-        className="bg-white rounded-3xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-100 my-auto"
-        onClick={(e) => e.stopPropagation()}
+    <Modal open title="Kết quả sau sự kiện" description={ticket.eventTitle} onClose={onClose}>
+      <button
+        type="button"
+        onClick={onClose}
+        className="absolute right-5 top-5 w-8 h-8 rounded-full bg-slate-100 text-slate-500 hover:bg-slate-200 flex items-center justify-center cursor-pointer transition-colors"
+        title="Đóng"
       >
-        {/* Modal Header */}
-        <div className="p-6 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white/95 backdrop-blur-xs z-10">
-          <div>
-            <h2 className="font-display font-bold text-lg text-slate-900">
-              Khu vực Sau sự kiện
-            </h2>
-            <p className="text-xs text-slate-500 truncate max-w-md">
-              {ticket.eventTitle}
-            </p>
-          </div>
-          <button
-            onClick={onClose}
-            className="w-8 h-8 rounded-full bg-slate-100 text-slate-500 hover:bg-slate-200 flex items-center justify-center cursor-pointer transition-colors"
-            title="Đóng"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        <X className="w-4 h-4" />
+      </button>
 
-        {/* Modal Body */}
-        <div className="p-6">
-          <div className="flex gap-1 p-1 bg-slate-100 rounded-xl mb-6">
+      <div className="space-y-4">
+        <div className="flex gap-1 p-1 bg-slate-100 rounded-xl">
             {([
               ["result", "Kết quả tham gia"],
               ["survey", "Đánh giá sự kiện"],
@@ -1316,7 +1287,6 @@ function AfterEvent({
               </button>
             </section>
           )}
-        </div>
       </div>
 
       {/* Review Request Modal */}
