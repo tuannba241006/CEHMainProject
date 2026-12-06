@@ -4,6 +4,7 @@ import type { Role } from "../../App"
 import { useApp } from "../../context/AppContext"
 import { useUser } from "../../context/UserContext"
 import AdminLayout from "../admin/AdminLayout"
+import { OrgLayout } from "../organizer/OrgLayout"
 import { BiAssistantDrawer } from "../../components/BiAssistantDrawer"
 
 interface Props {
@@ -91,6 +92,19 @@ export function ManagementLayout({
 
   if (isAdministrator) {
     return <AdminLayout>{children}</AdminLayout>
+  }
+
+
+  if (role === "faculty_manager") {
+    return (
+      <OrgLayout
+        current={current}
+        onNavigate={onNavigate}
+        onLogout={onLogout}
+      >
+        {children}
+      </OrgLayout>
+    )
   }
 
   const { notifications } = useApp()

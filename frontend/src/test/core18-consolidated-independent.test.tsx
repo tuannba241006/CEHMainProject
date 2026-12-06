@@ -6,6 +6,7 @@ import { ApiError } from "../api/errors"
 import { TICKETS } from "../data/mock"
 
 const m = vi.hoisted(() => ({
+  cohostInvitations: vi.fn(),
   app: {} as any, identity: {} as any, realApproval: false, realTickets: false, realLayout: false,
   publicList: vi.fn(), organizerList: vi.fn(), detail: vi.fn(), publicDetail: vi.fn(), queue: vi.fn(),
   participants: vi.fn(), staff: vi.fn(), scan: vi.fn(), myStaff: vi.fn(), summary: vi.fn(), manual: vi.fn(),
@@ -25,7 +26,13 @@ vi.mock("../context/EventDataContext", async original => ({
 }))
 vi.mock("../context/UserContext", () => ({ useUser: () => m.identity }))
 vi.mock("../components/Toast", () => ({ useToast: () => ({ showToast: m.toast }) }))
-vi.mock("../screens/organizer/OrgLayout", () => ({ OrgLayout: ({ children }: any) => children }))
+vi.mock("../screens/organizer/OrgLayout", async original => {
+  const real = await original<typeof import("../screens/organizer/OrgLayout")>()
+  return {
+    OrgLayout: (props: any) =>
+      m.realLayout ? <real.OrgLayout {...props} /> : props.children
+  }
+})
 vi.mock("../screens/admin/AdminLayout", () => ({ default: ({ children }: any) => children }))
 vi.mock("../screens/management/ManagementLayout", async original => {
   const real = await original<typeof import("../screens/management/ManagementLayout")>()
@@ -35,6 +42,7 @@ vi.mock("../api/services/events.service", () => ({ eventsService: {
   getEvents: m.publicList, listPublic: m.publicList, organizerList: m.organizerList,
   organizerDetail: m.detail, publicDetail: m.publicDetail, reviewQueue: m.queue,
   createDraft: m.createDraft, submitApproval: m.submitDraft,
+  getCohostInvitations: m.cohostInvitations,
 } }))
 vi.mock("../api/services/attendance.service", () => ({ attendanceService: {
   participants: m.participants, staff: m.staff, staffScan: m.scan, myStaffEvents: m.myStaff, staffSummary: m.summary, manualOverride: m.manual,
@@ -95,6 +103,7 @@ beforeEach(() => {
     getEventPermissions: () => [], refreshTickets: vi.fn(), computeStatus: () => "closed", refetch: vi.fn(),
     getCheckedInCount: () => 0, getActiveParticipants: () => [],
   }
+  m.cohostInvitations.mockResolvedValue({ success: true, data: [], meta: { total: 0 } })
   m.publicList.mockResolvedValue({ success: true, data: [card()] })
   m.organizerList.mockResolvedValue({ success: true, data: [card()], meta: { last_page: 1 } })
   m.queue.mockResolvedValue({ success: true, data: [] })
@@ -436,6 +445,61 @@ describe("CORE24 approved behavior regressions", () => {
     expect(screen.getByText((_, el) => el?.tagName === "P" && !!el.textContent?.startsWith("Đã điểm danh:")))
       .toHaveTextContent(/2\s*\/\s*3.*Đã ra: 1/)
   })
+  it("R11: cohost badge reflects pending invitations and refreshes after response", async () => {
+    m.realLayout = true
+    m.identity.role = "faculty_manager"
+
+    m.cohostInvitations.mockResolvedValue({
+      success: true,
+      data: [],
+      meta: { total: 3 },
+    })
+
+    wrap(
+      <ManagementLayout
+        role="faculty_manager"
+        current="faculty-inbox"
+        onNavigate={noop}
+        onLogout={noop}
+      >
+        <p>Faculty audit</p>
+      </ManagementLayout>
+    )
+
+    await waitFor(() => {
+      const buttons = screen.getAllByRole("button", {
+        name: /Lời mời đồng tổ chức/,
+      })
+      buttons.forEach(button =>
+        expect(within(button).getByText("3")).toBeInTheDocument()
+      )
+    })
+
+    expect(m.cohostInvitations).toHaveBeenCalledWith({
+      trang_thai_xac_nhan: "CHO_XAC_NHAN",
+      limit: 1,
+    })
+
+    m.cohostInvitations.mockResolvedValue({
+      success: true,
+      data: [],
+      meta: { total: 0 },
+    })
+
+    await act(async () => {
+      window.dispatchEvent(new Event("ceh:cohost-updated"))
+    })
+
+    await waitFor(() => {
+      const buttons = screen.getAllByRole("button", {
+        name: /Lời mời đồng tổ chức/,
+      })
+      buttons.forEach(button =>
+        expect(within(button).queryByText("3")).toBeNull()
+      )
+    })
+  })
+
   it("R11: faculty navigation exposes cohost invitations", () => {
     m.realLayout = true
     m.identity.role = "faculty_manager"
