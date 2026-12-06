@@ -1149,7 +1149,7 @@ export default function EventForm({ onNavigate, onLogout }: Props) {
                   ? "Sự kiện mở tự do cho phép sinh viên tham gia không cần xếp hàng slot."
                   : selectedRoom
                     ? `${selectedRoom.ten_phong} có sức chứa tối đa ${selectedRoom.suc_chua} chỗ. Hệ thống sẽ đóng đăng ký khi hết slot.`
-                    : "Sau khi đạt giới hạn, hệ thống sẽ tự động đóng đăng ký và kích hoạt hàng đợi Waitlist."}
+                    : "Sau khi đạt giới hạn, hệ thống sẽ tự động đóng đăng ký và kích hoạt danh sách chờ."}
               </p>
             </Section>
 

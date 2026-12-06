@@ -159,7 +159,7 @@ export default function Staff({ onNavigate, onLogout }: Props) {
             <button
               disabled={loading || apiEvents.length === 0 || Boolean(error)}
               onClick={() => setShowModal(true)}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm text-white"
+              className="flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm text-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               style={{ background: "#4f46e5" }}
             >
               <svg
@@ -252,8 +252,9 @@ export default function Staff({ onNavigate, onLogout }: Props) {
                         Đơn vị của bạn hiện chưa phân quyền nhân sự điểm danh cho sự kiện nào. Bấm "Thêm nhân viên" để bắt đầu gán quyền!
                       </p>
                       <button
+                        disabled={loading || apiEvents.length === 0 || Boolean(error)}
                         onClick={() => setShowModal(true)}
-                        className="mt-4 px-4 py-2 rounded-xl text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors cursor-pointer"
+                        className="mt-4 px-4 py-2 rounded-xl text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         + Thêm nhân viên
                       </button>
@@ -378,8 +379,9 @@ export default function Staff({ onNavigate, onLogout }: Props) {
               <p className="text-sm font-semibold text-slate-700">Chưa có nhân viên nào</p>
               <p className="text-xs text-slate-400 mt-1">Đơn vị chưa phân quyền nhân sự điểm danh.</p>
               <button
+                disabled={loading || apiEvents.length === 0 || Boolean(error)}
                 onClick={() => setShowModal(true)}
-                className="mt-3 px-4 py-2 rounded-xl text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700"
+                className="mt-3 px-4 py-2 rounded-xl text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 + Thêm nhân viên
               </button>

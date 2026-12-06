@@ -355,23 +355,39 @@ function Results() {
                 {(showOnlyCompleted && completedEvents.length > 0
                   ? completedEvents
                   : events
-                ).map((evt) => (
-                  <option
-                    key={evt.ma_su_kien || evt.id}
-                    value={evt.ma_su_kien || evt.id}
-                  >
-                    #{evt.ma_su_kien || evt.id} - {evt.title || evt.ten_su_kien} ({evt.trang_thai || "COMPLETED"})
-                  </option>
-                ))}
+                ).map((evt) => {
+                  const statusMap: Record<string, string> = {
+                    DRAFT: "Bản nháp",
+                    PENDING_FACULTY: "Chờ khoa duyệt",
+                    WAITING_COHOST_CONFIRM: "Chờ đồng tổ chức",
+                    PENDING_ADMIN: "Chờ CTSV duyệt",
+                    APPROVED: "Đã duyệt",
+                    PUBLISHED: "Đang mở đăng ký",
+                    HAPPENING: "Đang diễn ra",
+                    COMPLETED: "Đã kết thúc",
+                    CANCELLED: "Đã hủy",
+                    REJECTED: "Từ chối",
+                  }
+                  const rawStatus = String(evt.trang_thai || "COMPLETED").toUpperCase()
+                  const statusText = statusMap[rawStatus] || "Đã kết thúc"
+                  return (
+                    <option
+                      key={evt.ma_su_kien || evt.id}
+                      value={evt.ma_su_kien || evt.id}
+                    >
+                      #{evt.ma_su_kien || evt.id} - {evt.title || evt.ten_su_kien} ({statusText})
+                    </option>
+                  )
+                })}
               </select>
               {completedEvents.length > 0 && completedEvents.length < events.length && (
                 <button
                   type="button"
                   onClick={() => setShowOnlyCompleted((prev) => !prev)}
                   className="text-[10px] text-indigo-600 hover:text-indigo-800 font-semibold underline ml-1 cursor-pointer"
-                  title="Chuyển đổi hiển thị giữa sự kiện COMPLETED và tất cả sự kiện"
+                  title="Chuyển đổi hiển thị giữa sự kiện đã kết thúc và tất cả sự kiện"
                 >
-                  {showOnlyCompleted ? "Tất cả" : "Chỉ COMPLETED"}
+                  {showOnlyCompleted ? "Tất cả" : "Chỉ đã kết thúc"}
                 </button>
               )}
             </div>

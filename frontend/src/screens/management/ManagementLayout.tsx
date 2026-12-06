@@ -85,6 +85,8 @@ export function ManagementLayout({
   onLogout,
 }: Props) {
   const { user, role: activeRole } = useUser()
+  const { notifications } = useApp()
+  const [open, setOpen] = useState(false)
   const isAdministrator =
     role === "student_affairs" ||
     activeRole === "admin" ||
@@ -93,7 +95,6 @@ export function ManagementLayout({
   if (isAdministrator) {
     return <AdminLayout>{children}</AdminLayout>
   }
-
 
   if (role === "faculty_manager") {
     return (
@@ -107,8 +108,6 @@ export function ManagementLayout({
     )
   }
 
-  const { notifications } = useApp()
-  const [open, setOpen] = useState(false)
   const isFaculty = role === "faculty_manager"
   const nav = isFaculty
     ? [
