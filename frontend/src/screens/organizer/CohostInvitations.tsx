@@ -155,6 +155,7 @@ export default function CohostInvitations({ onNavigate, onLogout }: Props) {
           item.id === inv.id ? { ...item, status: "accepted" } : item,
         ),
       )
+      window.dispatchEvent(new Event("ceh:cohost-updated"))
       showToast(
         `Đã đồng ý tham gia đồng tổ chức sự kiện "${inv.eventTitle}". Hồ sơ tiến hành chuyển bước phê duyệt tiếp theo.`,
         "success",
@@ -196,6 +197,7 @@ export default function CohostInvitations({ onNavigate, onLogout }: Props) {
             : item,
         ),
       )
+      window.dispatchEvent(new Event("ceh:cohost-updated"))
       showToast(
         `Đã từ chối lời mời đồng tổ chức cho sự kiện "${selectedDecline.eventTitle}".`,
         "info",

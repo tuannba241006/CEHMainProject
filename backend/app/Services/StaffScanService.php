@@ -11,9 +11,21 @@ use Illuminate\Support\Facades\DB;
 
 class StaffScanService
 {
+    public function assertAssigned(User $actor, SuKien $event): void
+    {
+        $assigned = $actor->isAdmin()
+            || ($actor->isToChuc() && (int) $actor->ma_don_vi_to_chuc === (int) $event->ma_don_vi_to_chuc)
+            || NhanVienCheckIn::where(['ma_tai_khoan' => $actor->ma_tai_khoan, 'ma_su_kien' => $event->getKey()])->exists();
+        if (! $assigned || ! in_array($event->trang_thai, ['PUBLISHED', 'HAPPENING'], true)
+            || ! now()->between($event->thoi_gian_bat_dau->copy()->startOfDay(), $event->thoi_gian_ket_thuc->copy()->endOfDay())) {
+            throw new BusinessException('STAFF_NOT_ASSIGNED', 'Bạn không có quyền soát vé tại sự kiện này.', null, 403);
+        }
+    }
+
     public function __construct(
         protected CryptoService $crypto,
         protected AttendanceScoringService $scoring,
+        protected AttendanceGateService $gates,
     ) {}
 
     public function scan(User $actor, array $data): DangKy
@@ -26,15 +38,18 @@ class StaffScanService
             throw new BusinessException('TICKET_WRONG_EVENT', 'Vé này thuộc sự kiện khác, không dùng được tại đây.', null, 400);
         }
 
+        $candidate = SuKien::find($eventId);
+        if ($candidate) {
+            $this->gates->reconcile($candidate);
+        }
+
         return DB::transaction(function () use ($actor, $data, $uuid, $userId, $eventId, $signature) {
-            $event = SuKien::find($eventId);
+            $event = SuKien::lockForUpdate()->find($eventId);
             if (! $event) {
                 throw new BusinessException('EVENT_NOT_FOUND', 'Không tìm thấy sự kiện.', null, 404);
             }
-            $assigned = $actor->isAdmin() || ($actor->isToChuc() && (int) $actor->ma_don_vi_to_chuc === (int) $event->ma_don_vi_to_chuc) || NhanVienCheckIn::where(['ma_tai_khoan' => $actor->ma_tai_khoan, 'ma_su_kien' => $eventId])->exists();
-            if (! $assigned || ! in_array($event->trang_thai, ['PUBLISHED', 'HAPPENING'], true) || ! now()->between($event->thoi_gian_bat_dau->copy()->startOfDay(), $event->thoi_gian_ket_thuc->copy()->endOfDay())) {
-                throw new BusinessException('STAFF_NOT_ASSIGNED', 'Bạn không có quyền soát vé tại sự kiện này.', null, 403);
-            }
+            $this->assertAssigned($actor, $event);
+            $this->gates->assertAccepting($event, $data['che_do_quet'] === 'CHECK_OUT');
             $ticket = DangKy::with('taiKhoan')->where('ma_ve_uuid', $uuid)->where('ma_tai_khoan', $userId)->where('ma_su_kien', $eventId)->lockForUpdate()->first();
             if (! $ticket || ! hash_equals((string) $ticket->chu_ky_hmac, $signature)) {
                 throw new BusinessException('TICKET_INVALID_SIGNATURE', 'Mã vé không hợp lệ hoặc đã bị chỉnh sửa.', null, 400);

@@ -15,6 +15,10 @@ class WaitlistResource extends JsonResource
         $room = $event?->phongHoiTruong;
         $deadline = $this->han_chot_xac_nhan ? Carbon::parse($this->han_chot_xac_nhan) : null;
 
+        if ($deadline && $event && $deadline->gt($event->thoi_gian_bat_dau->copy()->subHours(2))) {
+            $deadline = $event->thoi_gian_bat_dau->copy()->subHours(2);
+        }
+
         return [
             'id' => (int) $this->id,
             'ma_su_kien' => (int) $this->ma_su_kien,
@@ -28,6 +32,7 @@ class WaitlistResource extends JsonResource
             'thoi_gian_dang_ky' => $this->thoi_gian_dang_ky?->copy()->setTimezone('+07:00')->toIso8601String(),
             'han_chot_xac_nhan' => $deadline?->copy()->setTimezone('+07:00')->toIso8601String(),
             'thoi_gian_phan_hoi' => $this->thoi_gian_phan_hoi?->copy()->setTimezone('+07:00')->toIso8601String(),
+            'co_the_nhan_ve' => $this->trang_thai === 'OFFERED' && $event?->trang_thai === 'PUBLISHED' && $deadline && now()->lt($deadline),
             'so_giay_con_lai' => $this->trang_thai === 'OFFERED' && $deadline
                 ? max(0, (int) now()->diffInSeconds($deadline, false))
                 : null,

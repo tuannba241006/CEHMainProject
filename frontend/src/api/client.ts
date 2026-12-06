@@ -1,5 +1,6 @@
 import { apiConfig, tokenStore } from "./config"
 import { ApiError, type ApiErrorPayload } from "./errors"
+import { syncServerTime } from "../lib/serverTime"
 
 type QueryValue = string | number | boolean | null | undefined
 
@@ -150,6 +151,7 @@ export async function request<T>(
       signal: controller.signal,
     })
     const payload = await parseBody(response)
+    syncServerTime(payload?.server_time)
 
     // For authenticated GET requests, retry once after a short delay (200ms) to accommodate
     // transient session cookie propagation in local dev / single-threaded environments
@@ -158,13 +160,13 @@ export async function request<T>(
       (Boolean(sessionStorage.getItem("ceh_demo_role")) ||
         Boolean(sessionStorage.getItem("ceh_demo_email")))
 
-    if (response.status === 401 && !isRetry && method === "GET" && hasAuth) {
+    if (response.status === 401 && !isRetry && method === "GET" && hasAuth && !options.kioskToken) {
       await new Promise((r) => setTimeout(r, 200))
       return request<T>(path, options, true)
     }
 
     if (response.status === 401 && path !== "/auth/confirm-sensitive-action") {
-      tokenStore.clear()
+      if (!options.kioskToken) tokenStore.clear()
       const normalizedPath = path.startsWith("/") ? path : `/${path}`
       const isIdentityEndpoint =
         normalizedPath === "/auth/me" ||

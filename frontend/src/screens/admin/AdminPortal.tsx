@@ -9,6 +9,7 @@ import {
 } from "../../data/mock"
 import type { Organization, OrganizationSummary, Topic, User, AdminMacroDashboard } from "../../data/contract"
 import { adminService } from "../../api/services/admin.service"
+import { isApiMode } from "../../api/config"
 import { feedbackService } from "../../api/services/feedback.service"
 import { useCollection } from "../../hooks/useCollection"
 import { useToast } from "../../components/Toast"
@@ -174,7 +175,9 @@ export default function AdminPortal({ section }: { section: Section }) {
   const [search, setSearch] = useState("")
   const [typeFilter, setTypeFilter] = useState("")
   const [page, setPage] = useState(1)
-  const [macroData, setMacroData] = useState<AdminMacroDashboard>(DEFAULT_MACRO_DATA)
+  const [macroData, setMacroData] = useState<AdminMacroDashboard | null>(() =>
+    isApiMode() ? null : DEFAULT_MACRO_DATA,
+  )
   const [macroLoading, setMacroLoading] = useState(false)
   const [macroError, setMacroError] = useState<string | null>(null)
   const [dateFilter, setDateFilter] = useState<"HK1" | "HK2" | "30DAYS" | "90DAYS" | "ALL">("HK1")
@@ -189,9 +192,10 @@ export default function AdminPortal({ section }: { section: Section }) {
       }
     } catch (err) {
       console.warn("Backend macro API returned error or unauthenticated:", err)
-      if (!isAuthError(err)) {
-        setMacroError(getApiErrorMessage(err))
+      if (isApiMode()) {
+        setMacroData(null)
       }
+      setMacroError(getApiErrorMessage(err))
     } finally {
       setMacroLoading(false)
     }
@@ -204,7 +208,7 @@ export default function AdminPortal({ section }: { section: Section }) {
   }, [section, dateFilter])
   const usersCol = useCollection<AdminUser>(
     "admin_users",
-    SEED_USERS,
+    isApiMode() ? [] : SEED_USERS,
     "ma_nguoi_dung",
     {
       list: async () => {
@@ -239,10 +243,11 @@ export default function AdminPortal({ section }: { section: Section }) {
           ly_do: i.bi_khoa ? "Quản trị viên mở khóa tài khoản" : "Quản trị viên khóa tài khoản",
         }),
     },
+    { cache: !isApiMode() },
   )
   const orgCol = useCollection<OrganizationSummary>(
     "admin_orgs",
-    ORGANIZATIONS,
+    isApiMode() ? [] : ORGANIZATIONS,
     "ma_don_vi",
     {
       list: async () => {
@@ -296,10 +301,11 @@ export default function AdminPortal({ section }: { section: Section }) {
       },
       update: (id, i) => adminService.updateOrganization(id, i),
     },
+    { cache: !isApiMode() },
   )
   const topicCol = useCollection<Topic>(
     "admin_topics",
-    CONTRACT_TOPICS,
+    isApiMode() ? [] : CONTRACT_TOPICS,
     "ma_chuyen_de",
     {
       list: async () => {
@@ -319,6 +325,7 @@ export default function AdminPortal({ section }: { section: Section }) {
       update: (id, i) => adminService.updateTopic(id, i),
       remove: (id) => adminService.deleteTopic(id),
     },
+    { cache: !isApiMode() },
   )
   type Dialog =
     | { kind: "user"; item?: AdminUser }
@@ -1164,16 +1171,59 @@ export default function AdminPortal({ section }: { section: Section }) {
               </button>
             </div>
 
+            {macroError && (
+              <div className="mb-6 p-4 bg-rose-50 border border-rose-200 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-xs text-rose-900 shadow-2xs">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{macroError}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {(macroError.includes("hết hạn") || macroError.includes("đăng nhập") || macroError.includes("401")) && (
+                    <button
+                      onClick={() => navigate("/login")}
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg cursor-pointer transition-colors shadow-2xs flex items-center gap-1.5"
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      <span>Đăng nhập lại</span>
+                    </button>
+                  )}
+                  <button
+                    onClick={() => fetchMacroReports(dateFilter)}
+                    className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-lg cursor-pointer transition-colors"
+                  >
+                    Thử lại
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               {[
-                ["Tổng sự kiện", macroData?.tong_so_su_kien ?? EVENTS.length],
+                [
+                  "Tổng sự kiện",
+                  macroData?.tong_so_su_kien ??
+                    (isApiMode() ? liveEvents.length : EVENTS.length),
+                ],
                 [
                   "Lượt đăng ký",
-                  tickets.filter((ticket) => ticket.trang_thai !== "DaHuy")
-                    .length,
+                  macroError && isApiMode()
+                    ? "—"
+                    : tickets.filter((ticket) => ticket.trang_thai !== "DaHuy")
+                        .length,
                 ],
-                ["Lượt tham gia", macroData?.tong_luot_sinh_vien_tham_gia ?? attendanceRecords.length],
-                ["Chứng nhận", certificates.length],
+                [
+                  "Lượt tham gia",
+                  macroData?.tong_luot_sinh_vien_tham_gia ??
+                    (isApiMode()
+                      ? macroLoading || macroError
+                        ? "—"
+                        : attendanceRecords.length
+                      : attendanceRecords.length),
+                ],
+                [
+                  "Chứng nhận",
+                  macroError && isApiMode() ? "—" : certificates.length,
+                ],
               ].map(([label, value]) => (
                 <div
                   key={label}
@@ -1190,29 +1240,49 @@ export default function AdminPortal({ section }: { section: Section }) {
               <h2 className="font-display font-semibold text-navy">
                 Phân bổ sự kiện theo đơn vị
               </h2>
-              <div className="mt-5 space-y-3">
-                {ORGANIZATIONS.slice(0, 4).map((org, index) => (
-                  <div key={org.ma_don_vi}>
-                    <div className="flex justify-between text-sm">
-                      <span>{org.ten_don_vi}</span>
-                      <span>
-                        {
-                          EVENTS.filter(
-                            (event) =>
-                              event.don_vi_host.ma_don_vi === org.ma_don_vi,
-                          ).length
-                        }
-                      </span>
-                    </div>
-                    <div className="h-2 rounded-full bg-slate-100 mt-1">
-                      <div
-                        className="h-full rounded-full bg-indigo"
-                        style={{ width: `${20 + index * 17}%` }}
-                      />
-                    </div>
+              {(() => {
+                const sourceEvents = isApiMode() ? liveEvents : EVENTS
+                const countsByUnit = new Map<string, number>()
+                for (const ev of sourceEvents) {
+                  const unitName =
+                    ev.don_vi_host?.ten_don_vi ||
+                    ("ten_don_vi_host" in ev ? ev.ten_don_vi_host : undefined) ||
+                    "Đơn vị khác"
+                  countsByUnit.set(unitName, (countsByUnit.get(unitName) ?? 0) + 1)
+                }
+                const unitRows = Array.from(countsByUnit.entries())
+                  .map(([ten_don_vi, count]) => ({ ten_don_vi, count }))
+                  .sort((a, b) => b.count - a.count)
+                  .slice(0, 4)
+                const maxCount = Math.max(...unitRows.map((r) => r.count), 1)
+                if (unitRows.length === 0) {
+                  return (
+                    <p className="mt-4 text-xs text-slate-400">
+                      Chưa có dữ liệu phân bổ sự kiện.
+                    </p>
+                  )
+                }
+                return (
+                  <div className="mt-5 space-y-3">
+                    {unitRows.map((row) => (
+                      <div key={row.ten_don_vi}>
+                        <div className="flex justify-between text-sm">
+                          <span>{row.ten_don_vi}</span>
+                          <span>{row.count}</span>
+                        </div>
+                        <div className="h-2 rounded-full bg-slate-100 mt-1 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-indigo transition-all duration-300"
+                            style={{
+                              width: `${Math.round((row.count / maxCount) * 100)}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
+                )
+              })()}
             </div>
 
             {/* Giám sát sự kiện & Mở Kiosk Điểm danh (Toàn quyền Admin / P.CTSV - UC-OPS-01 & UC-OPS-04) */}

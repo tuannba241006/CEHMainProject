@@ -1,3 +1,4 @@
+import { kioskQrPattern, manualCodePattern, normalizeManualCode, formatManualCode } from "../lib/kioskCode"
 import { describe, it, expect } from "vitest"
 
 describe("Form Validation Unit Tests (Event & Check-in Business Rules)", () => {
@@ -59,16 +60,16 @@ describe("Form Validation Unit Tests (Event & Check-in Business Rules)", () => {
    * Target: UC-ATD-01 (TOTP QR Payload Format Validation)
    * Course: Normal & Exception Flows
    */
-  it("should validate TOTP format CEH1K.{eventId}.{totp}", () => {
-    function isValidTotpPayload(payload: string): boolean {
-      const match = payload.match(/^CEH1K\.(\d+)\.([A-Za-z0-9]{6,})$/)
-      return Boolean(match)
+  it("validates signed kiosk QR and normalizes the eight-character fallback", () => {
+    expect(kioskQrPattern.test("CEH2K.101.12.IN.179636040." + "a".repeat(43))).toBe(true)
+    expect(kioskQrPattern.test("CEH1K.101.123456")).toBe(false)
+    expect(kioskQrPattern.test("CEH2K.101.12.IN.179636040.bad")).toBe(false)
+    expect(normalizeManualCode(" k7mp-4xq9 ")).toBe("K7MP4XQ9")
+    expect(formatManualCode("K7MP4XQ9")).toBe("K7MP-4XQ9")
+    for (const code of ["123456", "O7MP4XQ9", "K7MP4XQ0", "I7MP4XQ9", "K7MP4XQ9Z"]) {
+      expect(manualCodePattern.test(normalizeManualCode(code))).toBe(false)
     }
-
-    expect(isValidTotpPayload("CEH1K.101.ABC123")).toBe(true)
-    expect(isValidTotpPayload("CEH1K.9999.882910")).toBe(true)
-    expect(isValidTotpPayload("INVALID_QR_STRING")).toBe(false)
-    expect(isValidTotpPayload("CEH1K.abc.123")).toBe(false)
+    expect(manualCodePattern.test(normalizeManualCode("k7mp 4xq9"))).toBe(true)
   })
 
   /**

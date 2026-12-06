@@ -4,6 +4,7 @@ import type { Role } from "../../App"
 import { useApp } from "../../context/AppContext"
 import { useUser } from "../../context/UserContext"
 import AdminLayout from "../admin/AdminLayout"
+import { OrgLayout } from "../organizer/OrgLayout"
 import { BiAssistantDrawer } from "../../components/BiAssistantDrawer"
 
 interface Props {
@@ -84,6 +85,8 @@ export function ManagementLayout({
   onLogout,
 }: Props) {
   const { user, role: activeRole } = useUser()
+  const { notifications } = useApp()
+  const [open, setOpen] = useState(false)
   const isAdministrator =
     role === "student_affairs" ||
     activeRole === "admin" ||
@@ -93,8 +96,18 @@ export function ManagementLayout({
     return <AdminLayout>{children}</AdminLayout>
   }
 
-  const { notifications } = useApp()
-  const [open, setOpen] = useState(false)
+  if (role === "faculty_manager") {
+    return (
+      <OrgLayout
+        current={current}
+        onNavigate={onNavigate}
+        onLogout={onLogout}
+      >
+        {children}
+      </OrgLayout>
+    )
+  }
+
   const isFaculty = role === "faculty_manager"
   const nav = isFaculty
     ? [
@@ -108,6 +121,7 @@ export function ManagementLayout({
           label: "Sự kiện trực thuộc Khoa",
           icon: icons.event,
         },
+        { id: "org-cohost", label: "Lời mời đồng tổ chức", icon: icons.event },
       ]
     : [
         {

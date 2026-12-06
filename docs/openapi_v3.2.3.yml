@@ -16,8 +16,8 @@ info:
     \ giữa hai số nguyên `ma_tai_khoan` và `ma_su_kien`; chữ ký `chu_ky_hmac = HMAC_SHA256(PayloadToSign, APP_SECRET_KEY)`.\n\
     \  - **QR Vé cá nhân (`payload_qr`):** `CEH1.{ma_ve_uuid}.{ma_tai_khoan}.{ma_su_kien}.{chu_ky_hmac}` (Regex: `^CEH1\\\
     .[0-9a-fA-F-]{36}\\.[0-9]+\\.[0-9]+\\.[0-9a-f]{64}$`). Khi đối soát tại `UC-OPS-02`, BE vừa kiểm tra `hash_equals()` vừa\
-    \ đối chiếu khớp với dòng bản ghi `dang_ky` trong CSDL.\n  - **QR Kiosk hội trường (`qr_payload`):** `CEH1K.{ma_su_kien}.{totp_code}`\
-    \ (Regex: `^CEH1K\\.[0-9]+\\.[0-9]{6}$`).\n  - **Chữ ký Giấy chứng nhận (`chung_nhan.ma_hash`):** `ma_hash = HMAC_SHA256(\"\
+    \ đối chiếu khớp với dòng bản ghi `dang_ky` trong CSDL.\n  - **QR Kiosk hội trường (`qr_payload`):** `CEH2K.{ma_su_kien}.{ma_phien_kiosk}.{IN|OUT|CLOSED}.{counter}.{signature}`\
+    \ (Regex: `^CEH2K\\.[1-9][0-9]*\\.[1-9][0-9]*\\.(IN|OUT|CLOSED)\\.[0-9]{1,12}\\.[A-Za-z0-9_-]{43}$`).\n  - **Chữ ký Giấy chứng nhận (`chung_nhan.ma_hash`):** `ma_hash = HMAC_SHA256(\"\
     {ma_dang_ky}|{ma_tai_khoan}|{ma_su_kien}\", APP_SECRET_KEY)`.\n- **Thứ tự Khóa Dòng Toàn cục:** `tai_khoan -> phong_hoi_truong\
     \ -> dat_phong -> su_kien -> dang_ky -> hang_doi_waitlist`.\n\n### Bảng Định nghĩa Phạm vi Quyền theo Tài nguyên (`x-scope`\
     \ & Chính sách 403/404)\n- **Chính sách 404 vs 403:** Nếu bản ghi `{id}` không tồn tại trong CSDL (hoặc sự kiện ở trạng\
@@ -58,7 +58,7 @@ tags:
 - name: My Tickets & Cancellation
   description: Ví Vé Cá nhân 3 Tab, Screen Wake Lock & Khóa Hủy vé T-4h (UC-TCK-01, UC-TCK-02)
 - name: Attendance & Anti-Fraud
-  description: Kiosk Dynamic TOTP 30s, Soát vé HMAC Staff (Check-in/Check-out dự phòng), Device Binding (UC-OPS-01 -> 05)
+  description: Kiosk Dynamic QR HMAC-SHA256 10s, Soát vé HMAC Staff (Check-in/Check-out dự phòng), Device Binding (UC-OPS-01 -> 05)
 - name: Feedback, Certificate & DRL
   description: Khảo sát 48h, Ân hạn Admin, e-Certificate SHA-256 Che PII, Khóa chốt Bảng ĐRL CTSV (UC-FEED-01, UC-CERT-01,
     UC-DRL-01)
@@ -4344,11 +4344,11 @@ paths:
     get:
       tags:
       - Attendance & Anti-Fraud
-      summary: Lấy mã Dynamic TOTP QR xoay vòng mỗi 30 giây cho màn chiếu Kiosk (UC-OPS-01)
+      summary: Lấy mã Dynamic TOTP QR xoay vòng mỗi 10 giây cho màn chiếu Kiosk (UC-OPS-01)
       description: '**Quyền:** `KioskTokenAuth` (Header `X-Kiosk-Token`).
 
 
-        Màn hình Kiosk gọi định kỳ để lấy `qr_payload` (`CEH1K.{ma_su_kien}.{totp_code}`) hiển thị lên màn chiếu lớn kèm trạng
+        Màn hình Kiosk gọi định kỳ để lấy `qr_payload` (`CEH2K.{ma_su_kien}.{ma_phien_kiosk}.{IN|OUT|CLOSED}.{counter}.{signature}`) hiển thị lên màn chiếu lớn kèm trạng
         thái cổng.'
       operationId: getKioskTotpCode
       security:
@@ -4386,6 +4386,7 @@ paths:
                     - che_do_hien_tai
                     - cong_check_in_mo
                     - cong_check_out_mo
+                    - manual_code
                     - totp_code
                     - qr_payload
                     - chu_ky_giay
@@ -4411,26 +4412,31 @@ paths:
                       cong_check_out_mo:
                         type: boolean
                         example: false
+                      manual_code:
+                        type: string
+                        pattern: ^[A-HJ-NP-Z2-9]{8}$
+                        example: K7MP4XQ9
                       totp_code:
                         type: string
-                        pattern: ^[0-9]{6}$
-                        example: '847291'
+                        pattern: ^[A-HJ-NP-Z2-9]{8}$
+                        example: K7MP4XQ9
                       qr_payload:
                         type: string
-                        pattern: ^CEH1K\.[0-9]+\.[0-9]{6}$
-                        example: CEH1K.101.847291
-                        description: 'Chuỗi đóng gói vào mã QR trên màn chiếu hội trường: `CEH1K.{ma_su_kien}.{totp_code}`'
+                        pattern: ^CEH2K\.[1-9][0-9]*\.[1-9][0-9]*\.(IN|OUT|CLOSED)\.[0-9]{1,12}\.[A-Za-z0-9_-]{43}$
+                        example: CEH2K.101.12.IN.179636040.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                        description: 'Chuỗi đóng gói vào mã QR trên màn chiếu hội trường: `CEH2K.{ma_su_kien}.{ma_phien_kiosk}.{IN|OUT|CLOSED}.{counter}.{signature}`'
                       chu_ky_giay:
                         type: integer
-                        example: 30
+                        enum: [10]
+                        example: 10
                       het_han_luc:
                         type: string
                         format: date-time
                       expires_in_seconds:
                         type: integer
                         minimum: 1
-                        maximum: 30
-                        example: 28
+                        maximum: 10
+                        example: 8
                   server_time:
                     type: string
                     format: date-time
@@ -4948,7 +4954,7 @@ paths:
         `nghi_van_gian_lan = 1` và `ma_thiet_bi_nghi_van` vào CSDL (không rollback cờ này) rồi trả về `403 DEVICE_ALREADY_USED`
         yêu cầu gặp Staff.
 
-        - **Đối chiếu TOTP:** Kiểm tra `totp_code` (chấp nhận chu kỳ 30s hiện tại và chu kỳ 30s liền trước) khớp với bất kỳ
+        - **Đối chiếu TOTP:** Kiểm tra `totp_code` (chu kỳ 10 giây, bù trễ tối đa 2 giây sau hạn mã; không nhận trọn chu kỳ trước) khớp với bất kỳ
         bản ghi `phien_kiosk` nào đang còn hiệu lực (`da_thu_hoi = 0 AND thoi_gian_het_han > NOW()`) của sự kiện.'
       operationId: selfCheckInWithTotp
       security:
@@ -4965,16 +4971,33 @@ paths:
               type: object
               required:
               - ma_su_kien
-              - totp_code
+              oneOf:
+              - required: [manual_code]
+              - required: [qr_token]
+              - required: [totp_code]
+              - required: [dynamic_totp_code]
               properties:
                 ma_su_kien:
                   type: integer
                   minimum: 1
                   example: 101
+                manual_code:
+                  type: string
+                  pattern: ^[A-HJ-NP-Z2-9]{8}$
+                  description: Mã 8 ký tự; BE chuẩn hóa hoa/thường, khoảng trắng và dấu gạch.
+                  example: K7MP4XQ9
+                qr_token:
+                  type: string
+                  maxLength: 160
+                  pattern: ^CEH2K\.[1-9][0-9]*\.[1-9][0-9]*\.(IN|OUT)\.[0-9]{1,12}\.[A-Za-z0-9_-]{43}$
                 totp_code:
                   type: string
-                  pattern: ^[0-9]{6}$
-                  example: '847291'
+                  deprecated: true
+                  description: Alias của manual_code, cũng phải có 8 ký tự.
+                dynamic_totp_code:
+                  type: string
+                  deprecated: true
+                  description: Alias của manual_code, cũng phải có 8 ký tự.
       responses:
         '200':
           description: Điểm danh Check-in đầu giờ thành công
@@ -5022,7 +5045,7 @@ paths:
                         type: string
                         format: date-time
         '400':
-          description: Mã TOTP sai hoặc quá 60 giây (HTTP 400)
+          description: Mã điểm danh sai hoặc quá hạn 10 giây cộng 2 giây bù trễ (HTTP 400)
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
@@ -5125,16 +5148,33 @@ paths:
               type: object
               required:
               - ma_su_kien
-              - totp_code
+              oneOf:
+              - required: [manual_code]
+              - required: [qr_token]
+              - required: [totp_code]
+              - required: [dynamic_totp_code]
               properties:
                 ma_su_kien:
                   type: integer
                   minimum: 1
                   example: 101
+                manual_code:
+                  type: string
+                  pattern: ^[A-HJ-NP-Z2-9]{8}$
+                  description: Mã 8 ký tự; BE chuẩn hóa hoa/thường, khoảng trắng và dấu gạch.
+                  example: K7MP4XQ9
+                qr_token:
+                  type: string
+                  maxLength: 160
+                  pattern: ^CEH2K\.[1-9][0-9]*\.[1-9][0-9]*\.(IN|OUT)\.[0-9]{1,12}\.[A-Za-z0-9_-]{43}$
                 totp_code:
                   type: string
-                  pattern: ^[0-9]{6}$
-                  example: '847291'
+                  deprecated: true
+                  description: Alias của manual_code, cũng phải có 8 ký tự.
+                dynamic_totp_code:
+                  type: string
+                  deprecated: true
+                  description: Alias của manual_code, cũng phải có 8 ký tự.
       responses:
         '200':
           description: Điểm danh Check-out thành công
@@ -5202,7 +5242,7 @@ paths:
                         - 1.0
                         example: 1.0
         '400':
-          description: Mã TOTP sai hoặc quá 60 giây (HTTP 400)
+          description: Mã điểm danh sai hoặc quá hạn 10 giây cộng 2 giây bù trễ (HTTP 400)
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
@@ -6558,12 +6598,53 @@ paths:
                     error: DRL_NOT_READY
                     message: Sự kiện chưa hoàn tất để kết xuất danh sách Điểm Rèn Luyện.
                     trace_id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+  /staff/events/{id}/summary:
+    get:
+      tags: [Attendance & Kiosk]
+      summary: Bộ đếm và capability tối thiểu theo sự kiện cho Staff (D05/R02)
+      description: Host/Admin hoặc Staff đang được phân công trong ngày sự kiện. Kiểm quyền mỗi request; thu hồi có hiệu lực trên request mới. Không cấp participants/danh tính/feedback.
+      operationId: getStaffEventSummary
+      security:
+      - SanctumSession: []
+      x-roles: [SinhVien, ToChuc, Admin]
+      x-scope: EventHostOrAssignedStaffOrAdmin
+      parameters:
+      - $ref: '#/components/parameters/IdPathParam'
+      responses:
+        '200':
+          description: Bộ đếm đăng ký/IN/OUT thật và capability hiện hành.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, server_time]
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  server_time:
+                    type: string
+                    format: date-time
+                  data:
+                    $ref: '#/components/schemas/StaffEventSummary'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
   /organizer/events/{id}/analytics:
     get:
       tags:
       - Reports & Notifications
       summary: Dashboard phân tích chỉ số hiệu quả sự kiện dành cho Ban tổ chức (UC-REP-01)
-      description: '**Quyền:** `ToChuc` (Host A hoặc Co-host đã `DONG_Y`), `Admin`.'
+      description: |
+        Quyền ToChuc (Host hoặc Co-host đã DONG_Y), Admin; áp dụng cùng D02/D03/D04.
+        Tổng bài nộp hợp lệ độc lập góp ý (tối đa20). Dưới5 bài: điểm null, góp ý[].
+        Không trả định danh liên kết người gửi, giờ gửi chính xác hoặc điểm gắn từng góp ý.
+        Lọc PII có giới hạn, giữ nguồn; không bảo đảm ẩn danh tuyệt đối.
+        Hiện không hỗ trợ nhóm con; nếu bổ sung, từng nhóm phải tự đạt ngưỡng5.
+        Hạn thường = kết thúc kế hoạch+48h; grace là cá nhân, số cần hoàn tất tính toàn DB.
       operationId: getOrganizerEventAnalytics
       security:
       - SanctumSession: []
@@ -7494,6 +7575,24 @@ components:
                 message: Truy vấn dữ liệu vượt quá thời gian cho phép (3.0s). Vui lòng thu hẹp câu hỏi.
                 trace_id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
   schemas:
+    DrlLockStatus:
+      type: object
+      properties:
+        can_lock:
+          type: boolean
+        reason:
+          type: string
+          nullable: true
+        pending_feedback_count:
+          type: integer
+          minimum: 0
+        feedback_deadline:
+          type: string
+          format: date-time
+        latest_grace_deadline:
+          type: string
+          format: date-time
+          nullable: true
     ApiSuccessMessage:
       type: object
       required:
@@ -7951,6 +8050,19 @@ components:
       - dieu_khoan_drl
       - diem_drl_du_kien
       properties:
+        ma_don_vi_to_chuc:
+          type: integer
+          description: ID đơn vị Host; không suy ra từ tên hiển thị.
+        ma_khoa_quan_ly:
+          type: integer
+          nullable: true
+          description: ID Khoa của Host hoặc Khoa cha trực tiếp theo policy duyệt.
+        danh_sach_ma_dong_to_chuc:
+          type: array
+          items:
+            type: integer
+          description: ID các đơn vị đồng tổ chức của sự kiện, cùng phạm vi danh sách hiện có.
+
         ma_su_kien:
           type: integer
           example: 101
@@ -8293,6 +8405,14 @@ components:
       - thoi_gian_tao
       - thoi_gian_cap_nhat
       properties:
+        ma_don_vi_to_chuc:
+          type: integer
+          description: ID đơn vị Host; không suy ra từ tên hiển thị.
+        ma_khoa_quan_ly:
+          type: integer
+          nullable: true
+          description: ID Khoa của Host hoặc Khoa cha trực tiếp theo policy duyệt.
+
         ma_su_kien:
           type: integer
           example: 101
@@ -8405,6 +8525,8 @@ components:
         cong_check_out_mo:
           type: boolean
           example: false
+        drl_lock_status:
+          $ref: '#/components/schemas/DrlLockStatus'
         da_chot_drl:
           type: boolean
           example: false
@@ -8668,6 +8790,24 @@ components:
       - vi_pham_no_show
       - nghi_van_gian_lan
       properties:
+        thoi_luong_tham_du_phut:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: Thời lượng theo AttendanceScoringService; null khi thiếu timestamp.
+          example: 48
+        ty_le_tham_du_pct:
+          type: number
+          nullable: true
+          minimum: 0
+          maximum: 100
+          description: Tỷ lệ tham dự thực tế (48/120 phút = 40), khác tỷ lệ hưởng ĐRL.
+          example: 40
+        diem_cong_thuc_nhan:
+          type: number
+          nullable: true
+          description: Điểm thực nhận CEH theo eligibility và tỷ lệ ĐRL; 5 x 0.5 = 2.5 khi đủ điều kiện.
+          example: 2.5
         ma_dang_ky:
           type: integer
           example: 501
@@ -8772,6 +8912,8 @@ components:
           type: string
           format: date-time
           nullable: true
+        da_chot_drl:
+          type: boolean
         co_the_feedback:
           type: boolean
           example: false
@@ -8784,6 +8926,7 @@ components:
           example: 301
         co_the_nhan_chung_nhan:
           type: boolean
+          description: COMPLETED, vé DaCheckOut đủ hai lượt điểm danh, đã feedback, eligibility và ti_le_drl trong 0.5/1, không thu hồi; không yêu cầu khóa chốt.
           example: false
         vi_pham_no_show:
           type: boolean
@@ -9026,6 +9169,9 @@ components:
           type: string
           format: date-time
           nullable: true
+        co_the_nhan_ve:
+          type: boolean
+          description: Chỉ true khi còn OFFERED và giờ máy chủ trước cả hạn Offer và T-2h.
         so_giay_con_lai:
           type: integer
           nullable: true
@@ -9042,6 +9188,10 @@ components:
       - file_pdf_url
       - da_thu_hoi
       properties:
+        ti_le_drl:
+          type: number
+          enum: [0, 0.5, 1]
+          description: Tỷ lệ hưởng ĐRL, không phải tỷ lệ tham dự.
         id:
           type: integer
           example: 301
@@ -9070,7 +9220,11 @@ components:
           example: b9f5f167f44f4964e6c998dee827110c849f8a12c3e4b5a6c7d8e9f012345678
         ty_le_tham_du_pct:
           type: number
-          example: 100.0
+          nullable: true
+          minimum: 0
+          maximum: 100
+          description: Tỷ lệ tham dự thực tế (48/120 phút = 40), khác tỷ lệ hưởng ĐRL.
+          example: 40
         diem_drl_thuc_nhan:
           type: number
           example: 5.0
@@ -9124,7 +9278,7 @@ components:
           example: '2026-10-25T10:00:00+07:00'
     DrlRecord:
       type: object
-      description: Ánh xạ 1-1 với Database View `v_danh_sach_drl` (`UC-DRL-01`)
+      description: Bổ sung tỷ lệ nguồn và capability từ vé vào Database View `v_danh_sach_drl` (`UC-DRL-01`)
       required:
       - stt
       - mssv
@@ -9139,6 +9293,25 @@ components:
       - thoi_luong_tham_du_phut
       - ghi_chu_tham_du
       properties:
+        ma_dang_ky:
+          type: integer
+          nullable: true
+        ty_le_tham_du_pct:
+          type: number
+          nullable: true
+          minimum: 0
+          maximum: 100
+          description: Tỷ lệ tham dự thực tế (48/120 phút = 40), khác tỷ lệ hưởng ĐRL.
+          example: 40
+        ti_le_drl:
+          type: number
+          nullable: true
+          enum: [0, 0.5, 1]
+        co_the_nhan_chung_nhan:
+          type: boolean
+          description: Capability BE, không suy từ ghi chú hoặc áp lại ngưỡng60%.
+        da_chot_drl:
+          type: boolean
         stt:
           type: integer
           example: 1
@@ -9189,6 +9362,33 @@ components:
           - Tham dự trọn vẹn (100%)
           - Tham dự một phần (50%)
           example: Tham dự trọn vẹn (100%)
+    StaffEventSummary:
+      type: object
+      additionalProperties: false
+      required: [ma_su_kien, registered, checked_in, checked_out, can_check_in, can_check_out, check_in_reason, check_out_reason]
+      properties:
+        ma_su_kien:
+          type: integer
+        registered:
+          type: integer
+          minimum: 0
+          description: Vé hiệu lực, không phải ví cá nhân Staff.
+        checked_in:
+          type: integer
+          minimum: 0
+        checked_out:
+          type: integer
+          minimum: 0
+        can_check_in:
+          type: boolean
+        can_check_out:
+          type: boolean
+        check_in_reason:
+          type: string
+          nullable: true
+        check_out_reason:
+          type: string
+          nullable: true
     OrganizerDashboard:
       type: object
       description: Dashboard phân tích sự kiện cho Ban tổ chức (`UC-REP-01` — đơn vị tỷ lệ thống nhất theo phần trăm `0..100`)
@@ -9201,6 +9401,15 @@ components:
       - ty_le_show_up_pct
       - phan_bo_theo_khoa
       - luu_luong_theo_khung_gio
+      - tong_so_phan_hoi
+      - nguong_hien_thi
+      - du_nguong_hien_thi
+      - tong_so_gop_y
+      - phan_hoi_an_danh
+      - han_feedback_thong_thuong
+      - cua_so_feedback_thong_thuong_mo
+      - so_truong_hop_an_han_cho_hoan_tat
+      - da_chot_drl
       properties:
         ma_su_kien:
           type: integer
@@ -9256,6 +9465,45 @@ components:
           format: float
           nullable: true
           example: 4.6
+        tong_so_phan_hoi:
+          type: integer
+          minimum: 0
+          description: Tổng bài nộp hợp lệ, độc lập số góp ý hiển thị.
+        nguong_hien_thi:
+          type: integer
+          enum: [5]
+          description: Chính sách CEH, không phải quy định UIT.
+        du_nguong_hien_thi:
+          type: boolean
+        tong_so_gop_y:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: Tổng góp ý có chữ; null dưới ngưỡng bảo vệ phản hồi.
+        phan_hoi_an_danh:
+          type: array
+          maxItems: 20
+          description: Rỗng dưới5 bài. Sắp xếp nội dung; không trả ID, giờ gửi, điểm hoặc danh tính từng bài. Lọc PII có giới hạn, giữ nguồn; không bảo đảm ẩn danh tuyệt đối.
+          items:
+            type: object
+            additionalProperties: false
+            required: [y_kien_dong_gop]
+            properties:
+              y_kien_dong_gop:
+                type: string
+        han_feedback_thong_thuong:
+          type: string
+          format: date-time
+          description: Kết thúc kế hoạch+48h, không lấy max mọi grace.
+        cua_so_feedback_thong_thuong_mo:
+          type: boolean
+          description: now < hạn thường và chưa khóa chốt.
+        so_truong_hop_an_han_cho_hoan_tat:
+          type: integer
+          minimum: 0
+          description: Toàn bộ người đủ điều kiện/chưa nộp/grace >now, không phụ thuộc trang.
+        da_chot_drl:
+          type: boolean
         phan_bo_theo_khoa:
           type: array
           items:

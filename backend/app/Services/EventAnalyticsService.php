@@ -55,33 +55,31 @@ class EventAnalyticsService
             $tyLeNoShowPct = $tongVeDangKy > 0 ? round(($soLuongNoShow / $tongVeDangKy) * 100, 2) : 0.0;
         }
 
-        // Ratings & anonymous feedback (v_feedback_an_danh)
-        $diemNoiDungTb = $analytics && $analytics->diem_noi_dung_tb !== null ? (float) $analytics->diem_noi_dung_tb : null;
-        $diemDienGiaTb = $analytics && $analytics->diem_dien_gia_tb !== null ? (float) $analytics->diem_dien_gia_tb : null;
-        $diemToChucTb = $analytics && $analytics->diem_to_chuc_tb !== null ? (float) $analytics->diem_to_chuc_tb : null;
-        $tongSoPhanHoi = DB::table('v_feedback_an_danh')
-            ->where('ma_su_kien', $eventId)
-            ->count();
-        $phanHoiAnDanh = DB::table('v_feedback_an_danh')
-            ->where('ma_su_kien', $eventId)
-            ->whereNotNull('y_kien_dong_gop')
-            ->whereRaw("TRIM(y_kien_dong_gop) <> ''")
-            ->orderByDesc('thoi_gian_gui')
-            ->limit(20)
-            ->get()
-            ->map(function ($row) {
-                return [
-                    'diem_noi_dung' => (int) $row->diem_noi_dung,
-                    'diem_dien_gia' => (int) $row->diem_dien_gia,
-                    'diem_to_chuc' => (int) $row->diem_to_chuc,
-                    'y_kien_dong_gop' => (string) $row->y_kien_dong_gop,
-                    'thoi_gian_gui' => $row->thoi_gian_gui
-                        ? Carbon::parse($row->thoi_gian_gui)->setTimezone('+07:00')->toIso8601String()
-                        : null,
-                ];
-            })
-            ->values()
-            ->all();
+        // Quality reports use submitted, eligible tickets, with one common privacy policy for every role.
+        $feedback = DB::table('danh_gia_feedback as f')
+            ->join('dang_ky as dk', 'dk.ma_dang_ky', '=', 'f.ma_dang_ky')
+            ->where('f.ma_su_kien', $eventId)->where('dk.ma_su_kien', $eventId)
+            ->where('dk.trang_thai', 'DaCheckOut')->where('dk.da_check_in', true)
+            ->where('dk.da_check_out', true)->where('dk.da_feedback', true)->where('dk.ti_le_drl', '>', 0);
+        $ratings = (clone $feedback)->selectRaw('COUNT(*) as total, AVG(f.diem_noi_dung) as content, AVG(f.diem_dien_gia) as speaker, AVG(f.diem_to_chuc) as organization')->first();
+        $tongSoPhanHoi = (int) $ratings->total;
+        $visible = $tongSoPhanHoi >= 5;
+        $diemNoiDungTb = $visible ? (float) $ratings->content : null;
+        $diemDienGiaTb = $visible ? (float) $ratings->speaker : null;
+        $diemToChucTb = $visible ? (float) $ratings->organization : null;
+        $comments = (clone $feedback)->whereNotNull('f.y_kien_dong_gop')->whereRaw("TRIM(f.y_kien_dong_gop) <> ''");
+        $commentCount = (clone $comments)->count();
+        $identifiers = $visible ? DB::table('tai_khoan as tk')
+            ->join('dang_ky as dk', 'dk.ma_tai_khoan', '=', 'tk.ma_tai_khoan')
+            ->where('dk.ma_su_kien', $eventId)->select('tk.ho_ten', 'tk.mssv', 'tk.email')->get()
+            ->flatMap(fn ($row) => [$row->ho_ten, $row->mssv, $row->email])
+            ->filter(fn ($value) => is_string($value) && mb_strlen(trim($value)) >= 3)->unique()->all() : [];
+        $phanHoiAnDanh = $visible ? (clone $comments)->orderBy('f.y_kien_dong_gop')->limit(20)
+            ->pluck('f.y_kien_dong_gop')->map(fn ($text) => [
+                'y_kien_dong_gop' => $this->redactFeedback((string) $text, $identifiers),
+            ])->values()->all() : [];
+        $deadline = $event->thoi_gian_ket_thuc->copy()->addHours(48);
+        $lockStatus = app(DrlService::class)->lockStatus($event);
 
         // 2. Query faculty distribution
         $facultyRows = DB::table('dang_ky as dk')
@@ -126,10 +124,36 @@ class EventAnalyticsService
             'diem_dien_gia_tb' => $diemDienGiaTb,
             'diem_to_chuc_tb' => $diemToChucTb,
             'tong_so_phan_hoi' => $tongSoPhanHoi,
+            'nguong_hien_thi' => 5,
+            'du_nguong_hien_thi' => $visible,
+            'tong_so_gop_y' => $visible ? $commentCount : null,
+            'han_feedback_thong_thuong' => $deadline->toIso8601String(),
+            'cua_so_feedback_thong_thuong_mo' => ! $event->da_chot_drl && now()->lt($deadline),
+            'so_truong_hop_an_han_cho_hoan_tat' => $lockStatus['pending_feedback_count'],
+            'da_chot_drl' => (bool) $event->da_chot_drl,
             'phan_hoi_an_danh' => $phanHoiAnDanh,
             'phan_bo_theo_khoa' => $phanBoTheoKhoa,
             'luu_luong_theo_khung_gio' => $timeBuckets,
         ];
+    }
+
+    /**
+     * Redact known event participants and common contact/student number patterns.
+     * This reduces identification risk; arbitrary self-identification in prose cannot be guaranteed absent.
+     * Source feedback is preserved unchanged.
+     *
+     * @param  array<int, string>  $identifiers
+     */
+    private function redactFeedback(string $text, array $identifiers): string
+    {
+        usort($identifiers, fn ($a, $b) => mb_strlen($b) <=> mb_strlen($a));
+        foreach ($identifiers as $identifier) {
+            $text = preg_replace('/'.preg_quote(trim($identifier), '/').'/iu', '[Đã ẩn thông tin cá nhân]', $text) ?? '';
+        }
+        $text = preg_replace('/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/iu', '[Đã ẩn email]', $text) ?? '';
+        $text = preg_replace('/(?<!\d)(?:\+?84|0)[ .-]?(?:\d[ .-]?){8,10}(?!\d)/u', '[Đã ẩn số điện thoại]', $text) ?? '';
+
+        return preg_replace('/\b\d{8,15}\b/u', '[Đã ẩn mã định danh]', $text) ?? '';
     }
 
     /**

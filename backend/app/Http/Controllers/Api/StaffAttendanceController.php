@@ -2,13 +2,16 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\StaffScanRequest;
 use App\Http\Resources\EventCardResource;
 use App\Http\Resources\StaffScanResource;
+use App\Models\DangKy;
 use App\Models\NhanVienCheckIn;
 use App\Models\SuKien;
 use App\Models\User;
+use App\Services\AttendanceGateService;
 use App\Services\KioskSessionService;
 use App\Services\StaffScanService;
 use Illuminate\Http\JsonResponse;
@@ -21,6 +24,9 @@ class StaffAttendanceController extends Controller
     public function myStaffEvents(Request $request): JsonResponse
     {
         $events = SuKien::whereIn('trang_thai', ['PUBLISHED', 'HAPPENING'])->whereDate('thoi_gian_bat_dau', '<=', today())->whereDate('thoi_gian_ket_thuc', '>=', today())->where(function ($q) use ($request) {
+            if ($request->user()->isAdmin()) {
+                return;
+            }
             $q->whereHas('nhanVienCheckIns', fn ($s) => $s->where('ma_tai_khoan', $request->user()->ma_tai_khoan));
             if ($request->user()->isAdmin() || $request->user()->isToChuc()) {
                 $q->orWhere('ma_don_vi_to_chuc', $request->user()->ma_don_vi_to_chuc);
@@ -28,6 +34,31 @@ class StaffAttendanceController extends Controller
         })->with(['phongHoiTruong', 'donViHost'])->get();
 
         return response()->json(['success' => true, 'data' => EventCardResource::collection($events)->resolve(), 'server_time' => now()->toIso8601String()]);
+    }
+
+    public function eventSummary(Request $request, int $id): JsonResponse
+    {
+        $event = SuKien::findOrFail($id);
+        $this->scanner->assertAssigned($request->user(), $event);
+        $counts = DangKy::where('ma_su_kien', $id)->where('trang_thai', '<>', 'DaHuy')
+            ->selectRaw('COUNT(*) as registered, COALESCE(SUM(da_check_in), 0) as checked_in, COALESCE(SUM(da_check_out), 0) as checked_out')->first();
+        $capabilities = [];
+        foreach (['check_in' => false, 'check_out' => true] as $mode => $checkOut) {
+            try {
+                app(AttendanceGateService::class)->assertAccepting($event, $checkOut);
+                $capabilities['can_'.$mode] = true;
+                $capabilities[$mode.'_reason'] = null;
+            } catch (BusinessException $error) {
+                $capabilities['can_'.$mode] = false;
+                $capabilities[$mode.'_reason'] = $error->getMessage();
+            }
+        }
+
+        return response()->json(['success' => true, 'data' => [
+            'ma_su_kien' => $id, 'registered' => (int) $counts->registered,
+            'checked_in' => (int) $counts->checked_in, 'checked_out' => (int) $counts->checked_out,
+            ...$capabilities,
+        ], 'server_time' => now()->toIso8601String()]);
     }
 
     public function staffScan(StaffScanRequest $request): JsonResponse

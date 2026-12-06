@@ -1,12 +1,19 @@
-import { useState, useMemo, useCallback, useEffect } from "react"
-import { useNavigate } from "react-router"
-import { useApp } from "../../context/AppContext"
+import Modal from "../../components/Modal"
+import SurveyQualityReport from "../../components/SurveyQualityReport"
+import { useState, useMemo, useCallback, useEffect, useRef } from "react"
+import { useNavigate, useSearchParams } from "react-router"
+import type { LiveEvent } from "../../context/EventDataContext"
+import { mapContractEventToLiveEvent } from "../../context/EventDataContext"
+import { eventsService } from "../../api/services/events.service"
+import { formatVietnamDateTime } from "../../utils/date"
 import { useToast } from "../../components/Toast"
 import { drlService } from "../../api/services/drl.service"
 import { feedbackService } from "../../api/services/feedback.service"
 import { attendanceService } from "../../api/services/attendance.service"
 import { triggerFileDownload } from "../../api/client"
 import { getApiErrorMessage } from "../../api/errors"
+import { adminService } from "../../api/services/admin.service"
+import type { Organization } from "../../data/contract"
 import type { Ticket } from "../../data/mock"
 import {
   Building2,
@@ -25,29 +32,80 @@ import {
   Clock,
 } from "lucide-react"
 
-interface SurveyResponseItem {
-  id: string | number
-  ticketId: string | number
-  studentName: string
-  studentId: string
-  faculty: string
-  overall: number
-  content: number
-  organization: number
-  venue: number
-  useful: string
-  improvement: string
-  submittedAt: string
-}
-
 export default function AdminParticipants() {
   const navigate = useNavigate()
-  const { events, tickets, attendanceRecords, recognizeAttendance, surveyResponses } = useApp()
+  const [events, setEvents] = useState<LiveEvent[]>([])
+  const tickets: Ticket[] = []
+  const [eventListError, setEventListError] = useState("")
+  const [eventListLoading, setEventListLoading] = useState(true)
+  useEffect(() => {
+    let active = true
+    async function load() {
+      const result: LiveEvent[] = []
+      let last = 1
+      for (let page = 1; page <= last; page++) {
+        const res = await eventsService.organizerList({ page, limit: 100 })
+        if (!active) return
+        result.push(...res.data.map(mapContractEventToLiveEvent))
+        last = res.meta?.last_page ?? res.meta?.tong_so_trang ?? 1
+      }
+      if (active) setEvents(result)
+    }
+    void load().catch((error: unknown) => { if (active) setEventListError(getApiErrorMessage(error)) })
+      .finally(() => { if (active) setEventListLoading(false) })
+    return () => { active = false }
+  }, [])
   const { showToast } = useToast()
 
   // Unit Selector state (Admin university-wide dropdown)
   const [selectedUnit, setSelectedUnit] = useState<string>("all")
-  const [selectedEventId, setSelectedEventId] = useState<string | number | null>(null)
+  const [units, setUnits] = useState<Organization[]>([])
+  const [unitError, setUnitError] = useState("")
+  useEffect(() => {
+    let active = true
+    async function load() {
+      const rows: Organization[] = []
+      let last = 1
+      for (let page = 1; page <= last; page++) {
+        const res = await adminService.organizations({ page, limit: 100 })
+        if (!active) return
+        rows.push(...res.data)
+        last = res.meta?.last_page ?? res.meta?.tong_so_trang ?? 1
+      }
+      if (active) setUnits(rows)
+    }
+    void load().catch((error: unknown) => { if (active) setUnitError(getApiErrorMessage(error)) })
+    return () => { active = false }
+  }, [])
+  const [searchParams, setSearchParams] = useSearchParams()
+  const rawEventId = searchParams.get("eventId")
+  const invalidEventId = rawEventId !== null && !/^[1-9]\d*$/.test(rawEventId)
+  const selectedEventId = invalidEventId ? null : rawEventId
+  const setSelectedEventId = (id: string | number | null) => {
+    setSearchParams(previous => {
+      const next = new URLSearchParams(previous)
+      if (id === null) next.delete("eventId")
+      else next.set("eventId", String(id))
+      return next
+    })
+  }
+  const [eventDetail, setEventDetail] = useState<{ id: string; data?: LiveEvent; error?: string } | null>(null)
+  const selectionEpoch = useRef(0)
+  useEffect(() => {
+    selectionEpoch.current++
+    let active = true
+    setEventDetail(null)
+    setOverrideTicket(null)
+    setGraceTicket(null)
+    overrideInFlight.current = false
+    setSubmittingOverride(false)
+    setSubmittingGrace(false)
+    if (!selectedEventId) return
+    void eventsService.organizerDetail(selectedEventId).then(({ data }) => {
+      if (active) setEventDetail({ id: selectedEventId, data: mapContractEventToLiveEvent(data) })
+    }).catch((error: unknown) => { if (active) setEventDetail({ id: selectedEventId, error: getApiErrorMessage(error) }) })
+    return () => { active = false; selectionEpoch.current++ }
+  }, [selectedEventId])
   const [search, setSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState<string>("all")
   const [currentTab, setCurrentTab] = useState<"participants" | "survey">("participants")
@@ -59,47 +117,44 @@ export default function AdminParticipants() {
 
   // Reconciliation / Manual Override Modal
   const [overrideTicket, setOverrideTicket] = useState<Ticket | null>(null)
-  const [overrideStatus, setOverrideStatus] = useState<"attended" | "pending" | "cancelled">("attended")
+  const [overrideStatus, setOverrideStatus] = useState<"DaCheckIn" | "DaCheckOut">("DaCheckOut")
   const [overrideRate, setOverrideRate] = useState<number>(1.0)
   const [overrideReason, setOverrideReason] = useState("")
+
+  const [submittingOverride, setSubmittingOverride] = useState(false)
+  const overrideInFlight = useRef(false)
 
   // Filter events by selected unit
   const filteredEvents = useMemo(() => {
     if (selectedUnit === "all") return events
-    const unitLower = selectedUnit.toLowerCase()
-    return events.filter((e) => {
-      const host = (e.ten_don_vi_host || e.organizer || "").toLowerCase()
-      const coHosts = ((e.coHosts || e.danh_sach_ten_dong_to_chuc || []) as string[]).map((c: string) => c.toLowerCase())
-      if (selectedUnit === "pctsv") {
-        return host.includes("sinh viên") || host.includes("ctsv")
-      }
-      return host.includes(unitLower) || coHosts.some((c) => c.includes(unitLower))
-    })
+    const id = Number(selectedUnit)
+    return events.filter(e => e.ma_don_vi_to_chuc === id || e.danh_sach_ma_dong_to_chuc?.includes(id))
   }, [events, selectedUnit])
 
-  // Current selected event object
-  const currentEvent = useMemo(() => {
-    if (!selectedEventId) return null
-    return events.find(
-      (e) =>
-        e.id === selectedEventId ||
-        String(e.ma_su_kien) === String(selectedEventId) ||
-        `EVT${e.ma_su_kien}` === selectedEventId,
-    ) || null
-  }, [events, selectedEventId])
+  const currentEvent = eventDetail?.id === selectedEventId ? eventDetail.data ?? null : null
 
   const [apiTickets, setApiTickets] = useState<Ticket[]>([])
 
-  const fetchParticipants = useCallback(() => {
-    if (!selectedEventId) {
+  const participantRequest = useRef(0)
+  const [participantError, setParticipantError] = useState("")
+  const fetchParticipants = useCallback(async () => {
+    const request = ++participantRequest.current
+    if (!selectedEventId || !currentEvent) {
       setApiTickets([])
       return
     }
     const numericId = String(selectedEventId).replace(/\D/g, "")
     if (!numericId) return
-    attendanceService.participants(numericId).then((res: any) => {
-      const payload = res?.data || res
-      if (Array.isArray(payload)) {
+    setParticipantError("")
+    try {
+      const payload = []
+      let lastPage = 1
+      for (let page = 1; page <= lastPage; page++) {
+        const res = await attendanceService.participants(numericId, { page, limit: 100 })
+        if (request !== participantRequest.current) return
+        payload.push(...res.data)
+        lastPage = res.meta?.last_page ?? res.meta?.tong_so_trang ?? 1
+      }
         const mapped: Ticket[] = payload.map((p: any) => ({
           id: `TKT-${p.ma_dang_ky}`,
           ma_dang_ky: p.ma_dang_ky,
@@ -117,42 +172,29 @@ export default function AdminParticipants() {
           ticketCode: `TKT-${p.ma_dang_ky}`,
           status: p.trang_thai === "DaCheckOut" || p.trang_thai === "DaCheckIn" ? "attended" : (p.trang_thai === "DaHuy" ? "cancelled" : "pending"),
           trang_thai: p.trang_thai,
-          ti_le_drl: p.ti_le_drl != null ? Number(p.ti_le_drl) : 1.0,
+          ti_le_drl: p.ti_le_drl != null ? Number(p.ti_le_drl) : 0,
           da_feedback: Boolean(p.da_feedback),
           du_dieu_kien_drl: Boolean(p.du_dieu_kien_drl),
           han_an_han_feedback: p.han_an_han_feedback,
           nghi_van_gian_lan: Boolean(p.nghi_van_gian_lan),
-          checkInTime: p.thoi_gian_check_in,
-          checkOutTime: p.thoi_gian_check_out,
+          checkinTime: p.thoi_gian_check_in,
+          checkoutTime: p.thoi_gian_check_out,
           userEmail: "",
           department: p.khoa || "",
         } as unknown as Ticket))
         setApiTickets(mapped)
-      }
-    }).catch(() => {})
-  }, [selectedEventId, currentEvent?.title])
+    } catch (error) {
+      if (request === participantRequest.current) { setApiTickets([]); setParticipantError(getApiErrorMessage(error)) }
+    }
+  }, [selectedEventId, currentEvent])
 
   useEffect(() => {
-    fetchParticipants()
+    setApiTickets([])
+    void fetchParticipants()
+    return () => { participantRequest.current++ }
   }, [fetchParticipants])
 
-  // Tickets for current event
-  const eventTickets = useMemo(() => {
-    if (!selectedEventId) return []
-    const fromContext = tickets.filter(
-      (t) =>
-        t.eventId === selectedEventId ||
-        String(t.ma_su_kien) === String(selectedEventId) ||
-        (currentEvent && (t.eventId === currentEvent.id || t.ma_su_kien === currentEvent.ma_su_kien)),
-    )
-    if (apiTickets.length > 0) {
-      const map = new Map<number | string, Ticket>()
-      fromContext.forEach(t => map.set(t.ma_dang_ky || t.id, t))
-      apiTickets.forEach(t => map.set(t.ma_dang_ky || t.id, t))
-      return Array.from(map.values())
-    }
-    return fromContext
-  }, [tickets, selectedEventId, currentEvent, apiTickets])
+  const eventTickets = apiTickets
 
   // Filtered tickets based on search & status
   const displayedTickets = useMemo(() => {
@@ -184,66 +226,6 @@ export default function AdminParticipants() {
     return { total, attended, flagged, cancelled, rate }
   }, [eventTickets])
 
-  // Survey responses for current event (Admin Inspection - UC-FEED-01)
-  const eventSurveys = useMemo(() => {
-    if (!selectedEventId) return []
-    const list = surveyResponses.filter(
-      (s) =>
-        s.eventId === selectedEventId ||
-        String(s.eventId) === String(selectedEventId) ||
-        s.eventId === `EVT${currentEvent?.ma_su_kien}` ||
-        (currentEvent && s.eventId === currentEvent.id) ||
-        ((selectedEventId === 101 || selectedEventId === "EVT001") && (s.eventId === "EVT001" || s.eventId === "101")),
-    )
-    if (list.length > 0) return list
-    // Sample surveys for realistic demo inspection
-    return [
-      {
-        id: "SR-001",
-        eventId: String(selectedEventId),
-        overall: 5,
-        content: 5,
-        organization: 5,
-        venue: 4,
-        useful: "Nội dung thực chiến, giải đáp tận tình các thắc mắc chuyên môn.",
-        improvement: "Tăng thêm thời lượng hỏi đáp và bố trí thêm ổ cắm điện cho laptop sinh viên.",
-        submittedAt: "16/10/2026 14:10",
-      },
-      {
-        id: "SR-002",
-        eventId: String(selectedEventId),
-        overall: 4,
-        content: 5,
-        organization: 4,
-        venue: 4,
-        useful: "Diễn giả chia sẻ góc nhìn thực tế rất sâu sắc và truyền cảm hứng.",
-        improvement: "Cần cải thiện chất lượng âm thanh micro ở các dãy ghế cuối hội trường.",
-        submittedAt: "16/10/2026 15:30",
-      },
-      {
-        id: "SR-003",
-        eventId: String(selectedEventId),
-        overall: 5,
-        content: 4,
-        organization: 5,
-        venue: 5,
-        useful: "Khâu check-in và check-out mã QR xoay vòng 30s rất nhanh chóng, tiện lợi.",
-        improvement: "Nên tổ chức định kỳ mỗi học kỳ một chuyên đề tương tự.",
-        submittedAt: "17/10/2026 09:20",
-      },
-    ] as unknown as SurveyResponseItem[]
-  }, [surveyResponses, selectedEventId, currentEvent])
-
-  const surveyStats = useMemo(() => {
-    const total = eventSurveys.length
-    const avgOverall = total ? (eventSurveys.reduce((sum, s) => sum + s.overall, 0) / total).toFixed(1) : "5.0"
-    const avgContent = total ? (eventSurveys.reduce((sum, s) => sum + (s.content || s.overall), 0) / total).toFixed(1) : "4.8"
-    const avgOrg = total ? (eventSurveys.reduce((sum, s) => sum + (s.organization || s.overall), 0) / total).toFixed(1) : "4.8"
-    const avgVenue = total ? (eventSurveys.reduce((sum, s) => sum + (s.venue || 4), 0) / total).toFixed(1) : "4.3"
-    const responseRate = stats.attended > 0 ? Math.round((total / stats.attended) * 100) : 100
-    return { total, avgOverall, avgContent, avgOrg, avgVenue, responseRate }
-  }, [eventSurveys, stats.attended])
-
   // Handle granting feedback grace
   async function handleGrantGrace() {
     if (!graceTicket) return
@@ -252,8 +234,10 @@ export default function AdminParticipants() {
       return
     }
     setSubmittingGrace(true)
+    const epoch = selectionEpoch.current
     try {
       await feedbackService.grantGrace(graceTicket.ma_dang_ky || Number(String(graceTicket.id).replace(/\D/g, "")), graceReason.trim())
+      if (epoch !== selectionEpoch.current) return
       showToast(
         `Đã cấp ân hạn 24h nộp bài khảo sát cho sinh viên ${graceTicket.studentName} (${graceTicket.studentId}) - UC-FEED-01.`,
         "success",
@@ -262,35 +246,60 @@ export default function AdminParticipants() {
       setGraceReason("")
       fetchParticipants()
     } catch (err) {
+      if (epoch !== selectionEpoch.current) return
       showToast(getApiErrorMessage(err), "error")
     } finally {
-      setSubmittingGrace(false)
+      if (epoch === selectionEpoch.current) setSubmittingGrace(false)
     }
   }
 
-  // Handle manual attendance override
-  function handleSaveOverride() {
-    if (!overrideTicket) return
-    if (!overrideReason.trim() || overrideReason.trim().length < 5) {
-      showToast("Vui lòng nhập lý do can thiệp kiểm toán (tối thiểu 5 ký tự).", "error")
+  // The API commits the attendance change and its audit atomically.
+  async function handleSaveOverride() {
+    if (!overrideTicket || overrideInFlight.current) return
+    if (currentEvent?.da_chot_drl) {
+      showToast("Danh sách đã khóa chốt. Admin cần mở khóa có lý do trước khi cứu xét.", "error")
       return
     }
-    overrideTicket.status = overrideStatus
-    overrideTicket.nghi_van_gian_lan = false
-    overrideTicket.ti_le_drl = overrideRate
-    if (overrideStatus === "attended" && !overrideTicket.checkinTime) {
-      overrideTicket.checkinTime = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })
+    if (overrideReason.trim().length < 10) {
+      showToast("Vui lòng nhập lý do can thiệp kiểm toán (tối thiểu 10 ký tự).", "error")
+      return
     }
-    showToast(
-      `Đã can thiệp điểm danh thủ công cho sinh viên ${overrideTicket.studentName} (Tỷ lệ ĐRL: ${Math.round(overrideRate * 100)}%). Ghi nhận Audit Log MANUAL_OVERRIDE.`,
-      "success",
-    )
-    setOverrideTicket(null)
-    setOverrideReason("")
+    overrideInFlight.current = true
+    setSubmittingOverride(true)
+    const epoch = selectionEpoch.current
+    try {
+      await attendanceService.manualOverride({
+        ma_dang_ky: overrideTicket.ma_dang_ky || Number(String(overrideTicket.id).replace(/\D/g, "")),
+        trang_thai_moi: overrideStatus,
+        ti_le_drl_moi: overrideStatus === "DaCheckIn" ? 0 : overrideRate,
+        ly_do: overrideReason.trim(),
+      })
+      if (epoch !== selectionEpoch.current) return
+      showToast("Đã lưu điều chỉnh điểm danh và nhật ký kiểm toán.", "success")
+      setOverrideTicket(null)
+      setOverrideReason("")
+      await fetchParticipants()
+    } catch (error) {
+      if (epoch !== selectionEpoch.current) return
+      showToast(getApiErrorMessage(error), "error")
+      await fetchParticipants()
+    } finally {
+      if (epoch === selectionEpoch.current) {
+        overrideInFlight.current = false
+        setSubmittingOverride(false)
+      }
+    }
   }
 
   return (
     <div className="space-y-6">
+      {invalidEventId && <p role="alert">Mã sự kiện trong liên kết không hợp lệ.</p>}
+      {!selectedEventId && eventListLoading && <p role="status">Đang tải danh sách sự kiện...</p>}
+      {unitError && <p role="alert">Không thể tải danh mục đơn vị: {unitError}</p>}
+      {eventListError && <p role="alert">{eventListError}</p>}
+      {selectedEventId && !eventDetail && <p role="status">Đang xác minh sự kiện...</p>}
+      {selectedEventId && eventDetail?.error && <p role="alert">{eventDetail.error}</p>}
+      {participantError && <p role="alert">{participantError}</p>}
       {/* Top Header & Unit Selector */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-5 rounded-3xl border border-slate-100 shadow-xs">
         <div>
@@ -308,8 +317,8 @@ export default function AdminParticipants() {
         </div>
 
         {/* Dropdown chọn Đơn vị Tổ chức (Đặc quyền Admin) */}
-        <div className="flex items-center gap-2 self-start lg:self-center">
-          <div className="flex items-center gap-2 bg-slate-50 px-3.5 py-2 rounded-2xl border border-slate-200 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto min-w-0 self-start lg:self-center">
+          <div className="flex items-center gap-2 max-w-full min-w-0 bg-slate-50 px-3.5 py-2 rounded-2xl border border-slate-200 shadow-2xs">
             <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1">
               <Building2 className="w-3.5 h-3.5 text-slate-400" />
               <span>Phạm vi Đơn vị:</span>
@@ -320,15 +329,13 @@ export default function AdminParticipants() {
                 setSelectedUnit(e.target.value)
                 setSelectedEventId(null)
               }}
-              className="text-xs font-bold text-navy bg-transparent border-0 focus:outline-none cursor-pointer"
+              className="min-w-0 flex-1 text-xs font-bold text-navy bg-transparent border-0 focus:outline-none cursor-pointer"
             >
               <option value="all">Toàn trường (Tất cả đơn vị)</option>
-              <option value="pctsv">Phòng Công tác Sinh viên (P.CTSV)</option>
-              <option value="Khoa Hệ thống Thông tin">Khoa Hệ thống Thông tin</option>
-              <option value="Khoa Công nghệ Thông tin">Khoa Công nghệ Thông tin</option>
-              <option value="CLB WebDev UIT">CLB WebDev UIT</option>
-              <option value="CLB Trí tuệ Nhân tạo">CLB Trí tuệ Nhân tạo (AI Club)</option>
-              <option value="Đoàn Thanh niên - Hội Sinh viên">Đoàn Thanh niên - Hội Sinh viên</option>
+              {units.map(unit => {
+                const id = unit.ma_don_vi_to_chuc ?? unit.ma_don_vi
+                return <option key={id} value={id}>{unit.ten_don_vi} · #{id}</option>
+              })}
             </select>
           </div>
 
@@ -443,7 +450,7 @@ export default function AdminParticipants() {
             </div>
           )}
         </div>
-      ) : (
+      ) : currentEvent ? (
         /* PARTICIPANT DETAIL VIEW */
         <div className="space-y-5">
           {/* Summary Banner for Current Event */}
@@ -466,6 +473,8 @@ export default function AdminParticipants() {
 
             <div className="flex flex-wrap items-center gap-2">
               <button
+                disabled={currentEvent?.trang_thai !== "COMPLETED"}
+                title={currentEvent?.trang_thai !== "COMPLETED" ? "Chỉ được xuất sau khi sự kiện hoàn tất." : "Xuất kết quả CEH để đối soát"}
                 onClick={async () => {
                   showToast(
                     "Đang kết xuất danh sách sinh viên chuẩn CTSV (12 cột)...",
@@ -500,6 +509,7 @@ export default function AdminParticipants() {
             </div>
           </div>
 
+          {currentEvent?.trang_thai !== "COMPLETED" && <p className="text-xs text-slate-600">Chưa thể xuất ĐRL: chỉ được xuất sau khi sự kiện hoàn tất. Thao tác xuất không tự khóa chốt.</p>}
           {/* TAB NAVIGATION: PARTICIPANTS VS FEEDBACK SURVEY REPORT */}
           <div className="flex gap-2 border-b border-slate-200 pb-2">
             <button
@@ -526,114 +536,13 @@ export default function AdminParticipants() {
               <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
                 currentTab === "survey" ? "bg-white/25 text-white" : "bg-purple-100 text-purple-800"
               }`}>
-                {surveyStats.total}
+                API
               </span>
             </button>
           </div>
 
           {currentTab === "survey" ? (
-            /* FEEDBACK SURVEY REPORT VIEW (ADMIN SUPERVISION - UC-FEED-01) */
-            <div className="space-y-4">
-              <div className="p-4 rounded-2xl bg-purple-50 border border-purple-200 text-xs text-purple-900 leading-relaxed">
-                <p className="font-bold text-sm mb-1 text-purple-950 flex items-center gap-2">
-                  <ClipboardList className="w-4 h-4 text-purple-700 shrink-0" /> Quy chế Khảo sát Feedback sự kiện (Hạn 48 giờ)
-                </p>
-                Sinh viên sau khi hoàn thành Check-out có tối đa <b>48 giờ</b> để nộp phiếu khảo sát đánh giá chất lượng nhằm đủ điều kiện công nhận Điểm Rèn Luyện (ĐRL) và cấp chứng nhận số HMAC-SHA256. 
-                Admin có quyền hạn <b>Tra cứu giám sát</b> toàn bộ phản hồi, thống kê mức độ hài lòng và thực thi ân hạn 24h đối với sinh viên khiếu nại.
-              </div>
-
-              {/* Feedback Metrics */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-2xs">
-                  <p className="text-[11px] font-bold text-slate-400 uppercase">Số phản hồi đã gửi</p>
-                  <p className="text-2xl font-bold text-purple-700 mt-1">{surveyStats.total}</p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">Tỷ lệ: {surveyStats.responseRate}% người tham dự</p>
-                </div>
-                <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-2xs">
-                  <p className="text-[11px] font-bold text-amber-600 uppercase">Đánh giá chung</p>
-                  <p className="text-2xl font-bold text-amber-600 mt-1">⭐ {surveyStats.avgOverall} <span className="text-xs font-normal text-slate-400">/ 5.0</span></p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">Mức độ hài lòng rất cao</p>
-                </div>
-                <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-2xs">
-                  <p className="text-[11px] font-bold text-indigo uppercase">Nội dung & Diễn giả</p>
-                  <p className="text-2xl font-bold text-indigo mt-1">⭐ {surveyStats.avgContent} <span className="text-xs font-normal text-slate-400">/ 5.0</span></p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">Tính thực chiến & truyền cảm hứng</p>
-                </div>
-                <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-2xs">
-                  <p className="text-[11px] font-bold text-emerald-600 uppercase">Công tác tổ chức</p>
-                  <p className="text-2xl font-bold text-emerald-600 mt-1">⭐ {surveyStats.avgOrg} <span className="text-xs font-normal text-slate-400">/ 5.0</span></p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">Tiếp đón & Quét QR Kiosk</p>
-                </div>
-              </div>
-
-              {/* Detailed Breakdown & Student Comments */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {/* Rating Distribution */}
-                <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-xs">
-                  <h3 className="font-display font-bold text-sm text-navy mb-3 flex items-center gap-2">
-                    <span>⭐</span> Phân bố mức độ hài lòng của sinh viên
-                  </h3>
-                  <div className="space-y-2.5">
-                    {[
-                      { star: 5, pct: 75, count: Math.round(surveyStats.total * 0.75) || 2 },
-                      { star: 4, pct: 20, count: Math.round(surveyStats.total * 0.20) || 1 },
-                      { star: 3, pct: 5, count: 0 },
-                      { star: 2, pct: 0, count: 0 },
-                      { star: 1, pct: 0, count: 0 },
-                    ].map((row) => (
-                      <div key={row.star} className="flex items-center gap-2 text-xs">
-                        <span className="w-10 font-bold text-slate-700">{row.star} sao</span>
-                        <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-amber-400 rounded-full transition-all"
-                            style={{ width: `${row.pct}%` }}
-                          />
-                        </div>
-                        <span className="w-12 text-right text-slate-400 font-mono">{row.pct}%</span>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="mt-5 pt-4 border-t border-slate-100 text-xs text-slate-500 space-y-1">
-                    <div className="flex justify-between">
-                      <span>Cơ sở vật chất & Thiết bị hội trường:</span>
-                      <b className="text-slate-800">⭐ {surveyStats.avgVenue} / 5.0</b>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Sẵn sàng tham gia các sự kiện tiếp theo:</span>
-                      <b className="text-emerald-600">98% Sinh viên</b>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Actionable Feedback list */}
-                <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-xs">
-                  <h3 className="font-display font-bold text-sm text-navy mb-3 flex items-center gap-2">
-                    <MessageSquare className="w-4 h-4 text-purple-600" /> Góp ý cải thiện thực tế từ sinh viên ({eventSurveys.length})
-                  </h3>
-                  <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
-                    {eventSurveys.map((sv, idx) => (
-                      <div key={sv.id || idx} className="p-3 bg-slate-50 rounded-2xl border border-slate-100 text-xs">
-                        <div className="flex items-center justify-between gap-2 mb-1">
-                          <span className="font-bold text-purple-700">⭐ {sv.overall || 5}.0 sao</span>
-                          <span className="text-[10px] text-slate-400 font-mono">{sv.submittedAt || "16/10/2026"}</span>
-                        </div>
-                        {sv.useful && (
-                          <p className="text-slate-700 mb-1">
-                            <b>Điểm tâm đắc:</b> {sv.useful}
-                          </p>
-                        )}
-                        {sv.improvement && (
-                          <p className="text-slate-600">
-                            <b>Đề xuất cải tiến:</b> “{sv.improvement}”
-                          </p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
+            <SurveyQualityReport eventId={selectedEventId!} />
           ) : (
             /* PARTICIPANTS TABLE VIEW */
             <div className="space-y-4">
@@ -728,10 +637,10 @@ export default function AdminParticipants() {
                             </td>
                             <td className="p-3.5">
                               <div className="font-mono text-slate-700">
-                                {t.checkinTime ? `IN: ${t.checkinTime}` : "—"}
+                                {t.checkinTime ? `IN: ${formatVietnamDateTime(t.checkinTime)}` : "—"}
                               </div>
                               {t.checkoutTime && (
-                                <div className="font-mono text-[10px] text-slate-400">OUT: {t.checkoutTime}</div>
+                                <div className="font-mono text-[10px] text-slate-400">OUT: {formatVietnamDateTime(t.checkoutTime)}</div>
                               )}
                             </td>
                             <td className="p-3.5">
@@ -795,12 +704,13 @@ export default function AdminParticipants() {
                                 <button
                                   onClick={() => {
                                     setOverrideTicket(t)
-                                    setOverrideStatus(t.status === "attended" || t.status === "cancelled" ? t.status : "pending")
-                                    setOverrideRate(t.ti_le_drl ?? 1.0)
+                                    setOverrideStatus(currentEvent?.trang_thai === "COMPLETED" || t.trang_thai === "DaCheckOut" ? "DaCheckOut" : "DaCheckIn")
+                                    setOverrideRate(t.ti_le_drl === 0.5 ? 0.5 : 1)
                                     setOverrideReason("")
                                   }}
                                   className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 text-xs font-semibold cursor-pointer transition-colors shadow-2xs"
-                                  title="Can thiệp thủ công giải tỏa nghi vấn hoặc sửa giờ điểm danh"
+                                  disabled={Boolean(currentEvent?.da_chot_drl) || t.trang_thai === "DaHuy"}
+                                  title={currentEvent?.da_chot_drl ? "Danh sách đã khóa chốt, cần Admin mở khóa trước." : "Điều chỉnh điểm danh có kiểm toán"}
                                 >
                                   <span className="flex items-center gap-1"><Scale className="w-3.5 h-3.5" /> Can thiệp</span>
                                 </button>
@@ -818,29 +728,25 @@ export default function AdminParticipants() {
                     Không tìm thấy người tham gia nào phù hợp.
                   </div>
                 )}
-              </div>
             </div>
-          )}
         </div>
       )}
+        </div>
+      ) : null}
 
       {/* FEEDBACK GRACE MODAL */}
       {graceTicket && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 sm:p-7 max-w-md w-full shadow-2xl border border-slate-100">
-            <h3 className="font-display font-bold text-lg text-navy flex items-center gap-2">
-              <Clock className="w-5 h-5 text-purple-600" /> Cấp Ân hạn Khảo sát 24h
-            </h3>
+        <Modal open title="Cấp Ân hạn Khảo sát 24h" onClose={() => { if (!submittingGrace) setGraceTicket(null) }}>
             <p className="text-xs text-slate-500 mt-1 mb-4 leading-relaxed">
               Mở ân hạn bổ sung thêm 24 giờ cho sinh viên{" "}
               <b>{graceTicket.studentName}</b> ({graceTicket.studentId}) nộp bù khảo sát chất lượng sau khi đã hết khung giờ 48 giờ tiêu chuẩn.
             </p>
 
             <div className="mb-4">
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label htmlFor="grace-reason" className="block text-xs font-semibold text-slate-700 mb-1">
                 Lý do cấp ân hạn (Bắt buộc kiểm toán Audit Log) *
               </label>
-              <textarea
+              <textarea id="grace-reason"
                 rows={3}
                 value={graceReason}
                 onChange={(e) => setGraceReason(e.target.value)}
@@ -851,6 +757,7 @@ export default function AdminParticipants() {
 
             <div className="flex gap-2.5">
               <button
+                disabled={submittingGrace}
                 onClick={() => setGraceTicket(null)}
                 className="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
@@ -864,58 +771,56 @@ export default function AdminParticipants() {
                 {submittingGrace ? "Đang xử lý..." : "Xác nhận cấp ân hạn"}
               </button>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
 
       {/* MANUAL OVERRIDE MODAL */}
       {overrideTicket && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 sm:p-7 max-w-md w-full shadow-2xl border border-slate-100">
-            <h3 className="font-display font-bold text-lg text-navy flex items-center gap-2">
-              <Scale className="w-5 h-5 text-indigo-600" /> Can thiệp Đối soát & Cứu xét ĐRL
-            </h3>
+        <Modal open title="Can thiệp Đối soát & Cứu xét ĐRL" onClose={() => { if (!submittingOverride) setOverrideTicket(null) }}>
             <p className="text-xs text-slate-500 mt-1 mb-4 leading-relaxed">
               Giải tỏa nghi vấn gian lận và điều chỉnh kết quả điểm danh cho sinh viên{" "}
               <b>{overrideTicket.studentName}</b> ({overrideTicket.studentId}).
             </p>
 
+            {currentEvent?.trang_thai === "COMPLETED" && <p className="mb-3 text-xs text-amber-800">Sự kiện đã kết thúc. Nên chọn Đã ra (Check-out) để sinh viên đủ điều kiện làm khảo sát; chỉ Check-in nhận tỷ lệ ĐRL 0%.</p>}
+            {overrideStatus === "DaCheckIn" && <p className="mb-3 text-xs text-slate-600">Chỉ Check-in: tỷ lệ hưởng ĐRL là 0%.</p>}
             <div className="space-y-3 mb-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="override-status" className="block text-xs font-semibold text-slate-700 mb-1">
                   Trạng thái điểm danh mới
                 </label>
-                <select
+                <select id="override-status"
                   value={overrideStatus}
-                  onChange={(e) => setOverrideStatus(e.target.value as "attended" | "pending" | "cancelled")}
+                  onChange={(e) => setOverrideStatus(e.target.value as "DaCheckIn" | "DaCheckOut")}
                   className="w-full p-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-indigo bg-white"
                 >
-                  <option value="attended">Đã điểm danh hợp lệ</option>
-                  <option value="pending">Chưa điểm danh</option>
-                  <option value="cancelled">Hủy kết quả</option>
+                  <option value="DaCheckIn">Đã vào (Check-in)</option>
+                  <option value="DaCheckOut">Đã ra (Check-out)</option>
                 </select>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="override-rate" className="block text-xs font-semibold text-slate-700 mb-1">
                   Phân bậc tỷ lệ ĐRL công nhận
                 </label>
-                <select
-                  value={overrideRate}
+                <select id="override-rate"
+                  disabled={overrideStatus === "DaCheckIn"}
+                  value={overrideStatus === "DaCheckIn" ? 0 : overrideRate}
                   onChange={(e) => setOverrideRate(Number(e.target.value))}
                   className="w-full p-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-indigo bg-white"
                 >
+                  {overrideStatus === "DaCheckIn" && <option value={0}>0% (Chỉ Check-in)</option>}
                   <option value={1.0}>100% (Thời lượng &gt;= 60%) - Nhận trọn vẹn điểm</option>
                   <option value={0.5}>50% (Thời lượng từ 30% đến dưới 60%) - Nhận nửa số điểm</option>
-                  <option value={0.0}>0% (Dưới 30% - Không đủ điều kiện ĐRL)</option>
+                  
                 </select>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="override-reason" className="block text-xs font-semibold text-slate-700 mb-1">
                   Lý do can thiệp bắt buộc *
                 </label>
-                <textarea
+                <textarea id="override-reason"
                   rows={2}
                   value={overrideReason}
                   onChange={(e) => setOverrideReason(e.target.value)}
@@ -927,6 +832,7 @@ export default function AdminParticipants() {
 
             <div className="flex gap-2.5">
               <button
+                disabled={submittingOverride}
                 onClick={() => setOverrideTicket(null)}
                 className="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
@@ -934,14 +840,13 @@ export default function AdminParticipants() {
               </button>
               <button
                 onClick={handleSaveOverride}
-                disabled={overrideReason.trim().length < 5}
+                disabled={submittingOverride || overrideReason.trim().length < 10 || Boolean(currentEvent?.da_chot_drl)}
                 className="flex-1 py-2.5 rounded-xl bg-indigo hover:bg-indigo-700 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer shadow-xs"
               >
-                Lưu can thiệp
+                {submittingOverride ? "Đang lưu..." : "Lưu can thiệp"}
               </button>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
     </div>
   )

@@ -55,11 +55,11 @@ class KioskAndAttendanceTest extends TestCase
 
     /**
      * @test
-     * Target: UC-OPS-01 / CEH-P2-OPS-01 (Kiosk session and RFC 6238 TOTP stream)
-     * Course: Normal course; session token is independent and QR payload is six digits.
-     * Expected: HTTP 200 with CEH1K payload and an opaque kiosk token.
+     * Target: UC-OPS-01 / CEH-P2-OPS-01 (Kiosk session and signed QR stream)
+     * Course: Normal course; session token is independent and QR is signed and the manual code has eight characters.
+     * Expected: HTTP 200 with CEH2K payload and an opaque kiosk token.
      */
-    public function test_kiosk_session_returns_rotating_six_digit_totp_and_hashes_token(): void
+    public function test_kiosk_session_returns_ten_second_signed_qr_and_hashes_token(): void
     {
         $response = $this->actingAs($this->organizer)->postJson("/api/events/{$this->event->ma_su_kien}/kiosk/start");
         $response->assertOk()->assertJsonPath('success', true)->assertJsonPath('data.ma_su_kien', $this->event->ma_su_kien);
@@ -68,9 +68,9 @@ class KioskAndAttendanceTest extends TestCase
         $this->assertSame(hash('sha256', $token), $session->kiosk_token_hash);
         $this->assertNotSame($token, $session->kiosk_token_hash);
         $stream = $this->withHeader('X-Kiosk-Token', $token)->getJson('/api/kiosk/totp-stream');
-        $stream->assertOk()->assertJsonPath('data.qr_payload', fn ($value) => preg_match('/^CEH1K\.\d+\.\d{6}$/', $value) === 1);
+        $stream->assertOk()->assertJsonPath('data.qr_payload', fn ($value) => preg_match('/^CEH2K\.\d+\.\d+\.(IN|OUT|CLOSED)\.\d+\.[A-Za-z0-9_-]{43}$/', $value) === 1);
         $this->assertGreaterThanOrEqual(1, $stream->json('data.expires_in_seconds'));
-        $this->assertLessThanOrEqual(30, $stream->json('data.expires_in_seconds'));
+        $this->assertLessThanOrEqual(10, $stream->json('data.expires_in_seconds'));
     }
 
     /**

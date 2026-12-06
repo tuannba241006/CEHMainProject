@@ -1,4 +1,5 @@
-import { useState } from "react"
+import { useState, useEffect } from "react"
+import { eventsService } from "../../api/services/events.service"
 import { useUser } from "../../context/UserContext"
 
 interface Props {
@@ -77,7 +78,7 @@ const NAV_ITEMS = [
   },
   {
     id: "org-scanner",
-    label: "Máy quét soát vé (Camera)",
+    label: "Máy quét soát vé",
     icon: (
       <path
         strokeLinecap="round"
@@ -114,6 +115,53 @@ function getUserInitials(displayName: string): string {
 export function OrgLayout({ children, current, onNavigate, onLogout }: Props) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const { user, role } = useUser()
+
+  const [pendingCohostCount, setPendingCohostCount] = useState(0)
+
+  useEffect(() => {
+    let cancelled = false
+
+    setPendingCohostCount(0)
+
+    if (role !== "organizer" && role !== "faculty_manager") {
+      return
+    }
+
+    let requestId = 0
+
+    const refresh = async () => {
+      const id = ++requestId
+      try {
+        const res = await eventsService.getCohostInvitations({
+          trang_thai_xac_nhan: "CHO_XAC_NHAN",
+          limit: 1,
+        })
+
+        if (!cancelled && id === requestId) {
+          setPendingCohostCount(
+            res.meta?.total ?? res.data?.length ?? 0
+          )
+        }
+      } catch {
+        // Khong lam gian doan giao dien khi API loi.
+      }
+    }
+
+    void refresh()
+
+    const timer = window.setInterval(refresh, 30000)
+
+    window.addEventListener("focus", refresh)
+    window.addEventListener("ceh:cohost-updated", refresh)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      window.removeEventListener("focus", refresh)
+      window.removeEventListener("ceh:cohost-updated", refresh)
+    }
+  }, [user.email, role])
+
   const displayName = user.ho_ten || "Ban Tổ Chức"
   const unitName = user.don_vi?.ten_don_vi || "CLB / Đoàn - Hội / Khoa"
   const userInitials = getUserInitials(displayName)
@@ -130,6 +178,7 @@ export function OrgLayout({ children, current, onNavigate, onLogout }: Props) {
         style={{ width: 248, borderColor: "#e2e8f0" }}
       >
         <SidebarContent
+          pendingCohostCount={pendingCohostCount}
           current={current}
           onNavigate={(s) => {
             onNavigate(s)
@@ -156,6 +205,7 @@ export function OrgLayout({ children, current, onNavigate, onLogout }: Props) {
         }}
       >
         <SidebarContent
+          pendingCohostCount={pendingCohostCount}
           current={current}
           onNavigate={(s) => {
             onNavigate(s)
@@ -221,7 +271,13 @@ export function OrgLayout({ children, current, onNavigate, onLogout }: Props) {
             </span>
             <span className="text-slate-300">/</span>
             <span className="text-sm font-semibold text-slate-800">
-              {current === "org-dashboard"
+              {current === "faculty-inbox"
+                ? "Thẩm định hồ sơ sự kiện"
+                : current === "faculty-detail"
+                  ? "Chi tiết hồ sơ sự kiện"
+                  : current === "faculty-events"
+                    ? "Sự kiện trực thuộc Khoa"
+                    : current === "org-dashboard"
                 ? "Tổng quan & Báo cáo"
                 : current === "org-events"
                   ? "Quản lý sự kiện"
@@ -266,10 +322,12 @@ export function OrgLayout({ children, current, onNavigate, onLogout }: Props) {
 }
 
 function SidebarContent({
+  pendingCohostCount,
   current,
   onNavigate,
   onLogout,
 }: {
+  pendingCohostCount: number
   current: string
   onNavigate: (s: string) => void
   onLogout: () => void
@@ -328,8 +386,16 @@ function SidebarContent({
               >
                 {item.icon}
               </svg>
-              <span className="truncate">{item.label}</span>
-              {isActive && (
+              <span className={item.id === "org-cohost"
+                ? "flex-1 min-w-0 whitespace-normal leading-snug"
+                : "truncate"}>
+                {item.label}
+              </span>
+              {item.id === "org-cohost" && pendingCohostCount > 0 ? (
+                <span className="ml-auto shrink-0 min-w-5 h-5 px-1 rounded-full bg-red-500 text-white text-[11px] font-bold flex items-center justify-center">
+                  {pendingCohostCount > 99 ? "99+" : pendingCohostCount}
+                </span>
+              ) : isActive && (
                 <div
                   className="ml-auto w-1.5 h-1.5 rounded-full"
                   style={{ background: "#4f46e5" }}
@@ -346,7 +412,11 @@ function SidebarContent({
             </p>
             <button
               onClick={() => onNavigate("faculty-inbox")}
-              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-50 transition-all text-left"
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all text-left ${
+                current === "faculty-inbox" || current === "faculty-detail"
+                  ? "bg-indigo-50 text-indigo-600"
+                  : "text-slate-600 hover:bg-slate-50"
+              }`}
             >
               <svg
                 className="w-4 h-4 flex-shrink-0 text-amber-500"
@@ -361,7 +431,22 @@ function SidebarContent({
                   d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
                 />
               </svg>
-              <span className="truncate">Hồ sơ CLB chờ duyệt</span>
+              <span className="truncate">Hồ sơ chờ thẩm định</span>
+            </button>
+            <button
+              onClick={() => onNavigate("faculty-events")}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left ${
+                current === "faculty-events"
+                  ? "bg-indigo-50 text-indigo-600"
+                  : "text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              <svg className="w-4 h-4 shrink-0" fill="none"
+                viewBox="0 0 24 24" stroke="currentColor"
+                strokeWidth={1.5}>
+                {NAV_ITEMS[1].icon}
+              </svg>
+              <span className="truncate">Sự kiện trực thuộc Khoa</span>
             </button>
           </div>
         )}

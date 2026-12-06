@@ -569,4 +569,23 @@ class EventApprovalTest extends TestCase
 
         $response->assertStatus(409);
     }
+
+    public function test_remediation_scope_ids_survive_renamed_units(): void
+    {
+        $event = $this->createTestEvent();
+        $this->hostClub->update(['ten_don_vi' => 'CLB tên tùy biến mới']);
+        $this->faculty->update(['ten_don_vi' => 'Khoa tên tùy biến mới']);
+        $this->actingAs($this->facultyUser)
+            ->getJson('/api/v1/organizer/events/'.$event->ma_su_kien)
+            ->assertOk()
+            ->assertJsonPath('data.ma_khoa_quan_ly', (int) $this->faculty->getKey())
+            ->assertJsonPath('data.ma_don_vi_to_chuc', (int) $this->hostClub->getKey());
+        $this->actingAs($this->facultyUser)->getJson('/api/v1/events/review-queue')
+            ->assertOk()->assertJsonPath('data.0.ma_khoa_quan_ly', (int) $this->faculty->getKey());
+        $this->actingAs($this->wrongFacultyUser)
+            ->getJson('/api/v1/organizer/events/'.$event->ma_su_kien)->assertForbidden();
+        $this->actingAs($this->facultyUser)->postJson('/api/v1/events/'.$event->ma_su_kien.'/review', [
+            'hanh_dong' => 'APPROVE_FACULTY', 'ly_do' => 'Xác nhận quan hệ Khoa theo ID sau đổi tên',
+        ])->assertOk()->assertJsonPath('data.trang_thai', 'PENDING_ADMIN');
+    }
 }

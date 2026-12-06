@@ -111,6 +111,7 @@ export interface Topic {
 /** Tóm tắt đơn vị tổ chức */
 export interface OrganizationSummary {
   ma_don_vi: number
+  ma_don_vi_to_chuc?: number
   ten_don_vi: string
   ma_dinh_danh?: string
   loai_don_vi: OrganizationType
@@ -189,12 +190,12 @@ export interface RoomPublic {
   suc_chua: number
   suc_chua_toi_da?: number
   co_so: Campus
-  toa_nha: string
-  vi_tri_tang: number
+  toa_nha?: string | null
+  vi_tri_tang?: number | null
   thiet_bi: {
-    may_chieu: boolean
-    am_thanh: boolean
-    wifi: boolean
+    may_chieu?: boolean
+    am_thanh?: boolean
+    wifi?: boolean
   }
   trang_thiet_bi?: {
     may_chieu?: boolean
@@ -351,6 +352,9 @@ export interface SmartActionButton {
 
 /** Thẻ sự kiện rút gọn trong danh sách công khai (EventCard) */
 export interface EventCard {
+  ma_don_vi_to_chuc?: number
+  ma_khoa_quan_ly?: number | null
+  danh_sach_ma_dong_to_chuc?: number[]
   ma_su_kien: number
   ten_su_kien: string
   anh_bia?: string | null
@@ -399,7 +403,16 @@ export interface EventCohostDetail {
 }
 
 /** Chi tiết sự kiện quản trị (/organizer/events/{id}) */
+export interface DrlLockStatus {
+  can_lock: boolean
+  reason: string | null
+  pending_feedback_count: number
+  feedback_deadline: string
+  latest_grace_deadline: string | null
+}
+
 export interface EventManageDetail extends EventCard {
+  drl_lock_status?: DrlLockStatus
   mo_ta: string
   lo_trinh?: AgendaItem[] | null
   doi_tuong_tham_gia?: string | null
@@ -457,6 +470,9 @@ export interface User {
 
 /** Thông tin vé trong ví vé cá nhân (Ticket) */
 export interface Ticket {
+  thoi_luong_tham_du_phut?: number | null
+  ty_le_tham_du_pct?: number | null
+  diem_cong_thuc_nhan?: number | null
   ma_dang_ky: number
   ma_ve_uuid: string
   ma_su_kien: number
@@ -479,6 +495,7 @@ export interface Ticket {
   da_feedback: boolean
   han_feedback?: string | null
   han_an_han_feedback?: string | null
+  da_chot_drl?: boolean
   co_the_feedback: boolean
   du_dieu_kien_drl: boolean
   ma_chung_nhan?: number | null
@@ -561,6 +578,11 @@ export interface CertificatePublic {
 
 /** Bản ghi đối soát Điểm rèn luyện View v_danh_sach_drl (DrlRecord) */
 export interface DrlRecord {
+  ma_dang_ky?: number
+  ty_le_tham_du_pct?: number | null
+  ti_le_drl?: number | null
+  co_the_nhan_chung_nhan?: boolean
+  da_chot_drl?: boolean
   stt: number
   mssv: string
   ho_ten: string
@@ -588,11 +610,7 @@ export interface Notification {
 
 /** Phản hồi khảo sát ẩn danh từ View v_feedback_an_danh (Tuân thủ Nghị định 13) */
 export interface AnonymousFeedbackItem {
-  diem_noi_dung: number
-  diem_dien_gia: number
-  diem_to_chuc: number
   y_kien_dong_gop: string
-  thoi_gian_gui?: string | null
 }
 
 /** Báo cáo phân tích Dashboard Ban tổ chức (OrganizerDashboard) */
@@ -610,6 +628,13 @@ export interface OrganizerDashboard {
   diem_noi_dung_tb?: number | null
   diem_dien_gia_tb?: number | null
   diem_to_chuc_tb?: number | null
+  nguong_hien_thi: number
+  du_nguong_hien_thi: boolean
+  tong_so_gop_y: number | null
+  han_feedback_thong_thuong: string
+  cua_so_feedback_thong_thuong_mo: boolean
+  so_truong_hop_an_han_cho_hoan_tat: number
+  da_chot_drl: boolean
   tong_so_phan_hoi?: number
   phan_hoi_an_danh?: AnonymousFeedbackItem[]
   phan_bo_theo_khoa?: Array<{
@@ -705,6 +730,7 @@ export interface WaitlistEntry {
     | "CANCELLED"
   thoi_gian_dang_ky: string
   thoi_gian_het_han_giu_cho?: string | null
+  co_the_nhan_ve?: boolean
   han_chot_xac_nhan?: string | null
   thoi_gian_phan_hoi?: string | null
   so_giay_con_lai?: number | null

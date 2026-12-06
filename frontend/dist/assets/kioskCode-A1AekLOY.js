@@ -1,0 +1,1 @@
+const s=/^CEH2K\.([1-9][0-9]*)\.([1-9][0-9]*)\.(IN|OUT|CLOSED)\.([0-9]{1,12})\.([A-Za-z0-9_-]{43})$/,e=/^[A-HJ-NP-Z2-9]{8}$/,n=a=>a.toUpperCase().replace(/[\s-]/g,""),o=a=>a.slice(0,4)+"-"+a.slice(4);export{o as f,s as k,e as m,n};

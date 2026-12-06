@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from "react"
+import { syncServerTime, serverNow } from "../../lib/serverTime"
+import { useState, useEffect, useCallback, useRef } from "react"
 import { TOPIC_LABELS, type Ticket } from "../../data/mock"
 import {
   useApp,
@@ -14,7 +15,8 @@ import {
   bookingsService,
   type BookingPrecheckData,
 } from "../../api/services/bookings.service"
-import { getApiErrorMessage } from "../../api/errors"
+import { ApiError, getApiErrorMessage } from "../../api/errors"
+import { DRL_LABELS } from "../../lib/drlLabels"
 import {
   Calendar,
   MapPin,
@@ -94,7 +96,6 @@ export default function EventDetail({
     joinWaitlist,
     claimWaitlistOffer,
     declineWaitlistOffer,
-    tickets,
   } = useApp()
   const { user, role } = useUser()
   const { showToast } = useToast()
@@ -109,15 +110,27 @@ export default function EventDetail({
   const [fetchedEvent, setFetchedEvent] = useState<LiveEvent | null>(null)
   const [loadingDetail, setLoadingDetail] = useState(true)
   const [detailError, setDetailError] = useState<string | null>(null)
-  const [reloadTick, setReloadTick] = useState(0)
-  const [offerSecondsLeft, setOfferSecondsLeft] = useState<number | null>(null)
+  const [hideCachedDetail, setHideCachedDetail] = useState(false)
+  const refreshRef = useRef<() => void>(() => {})
+  const serverClock = useRef({ server: Date.now(), received: performance.now() })
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now())
+  const [fetchedKey, setFetchedKey] = useState("")
+  const [completedKey, setCompletedKey] = useState("")
+  const fetchKey = [eventId, isGuest, user.studentId].join(":")
+  const actionKey = useRef(fetchKey)
+  actionKey.current = fetchKey
+  useEffect(() => {
+    const tick = () => setClockNowMs(serverClock.current.server + performance.now() - serverClock.current.received)
+    const timer = window.setInterval(tick, 250)
+    return () => clearInterval(timer)
+  }, [])
 
   const reloadDetail = useCallback(() => {
-    setReloadTick((t) => t + 1)
+    refreshRef.current()
   }, [])
 
   const cachedEvent = getEvent(eventId)
-  const event = fetchedEvent || (!loadingDetail ? cachedEvent : undefined)
+  const event = hideCachedDetail ? undefined : (fetchedKey === fetchKey ? fetchedEvent : null) || (completedKey === fetchKey && !loadingDetail ? cachedEvent : undefined)
 
   useEffect(() => {
     setTab("Giới thiệu")
@@ -127,76 +140,69 @@ export default function EventDetail({
     setShowBookingModal(false)
     setPrecheckData(null)
     setFetchedEvent(null)
-    setOfferSecondsLeft(null)
   }, [eventId])
 
   useEffect(() => {
     if (!eventId) return
-    let cancelled = false
+    let active = true
+    let pending = false
     setLoadingDetail(true)
     setDetailError(null)
+    setHideCachedDetail(false)
     const numId = Number(eventId.replace(/\D/g, "")) || eventId
-    eventsService
-      .publicDetail(numId)
-      .then((res) => {
-        if (!cancelled && res.data) {
-          setFetchedEvent(mapContractEventToLiveEvent(res.data))
+    async function refresh() {
+      if (pending || !active) return
+      pending = true
+      try {
+        const res = await eventsService.publicDetail(numId)
+        if (!active) return
+        if (!res.data) throw new Error("Chưa nhận được thông tin sự kiện từ máy chủ.")
+        syncServerTime(res.server_time)
+        const serverMs = res.server_time ? new Date(res.server_time).getTime() : serverNow()
+        serverClock.current = { server: Number.isFinite(serverMs) ? serverMs : Date.now(), received: performance.now() }
+        setClockNowMs(serverClock.current.server)
+        setFetchedEvent(mapContractEventToLiveEvent(res.data))
+        setFetchedKey(fetchKey)
+        setHideCachedDetail(false)
+        setDetailError(null)
+      } catch (err) {
+        if (!active) return
+        setDetailError(getApiErrorMessage(err))
+        if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+          setHideCachedDetail(true)
+          setFetchedEvent(null)
         }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setDetailError(getApiErrorMessage(err))
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoadingDetail(false)
-        }
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [eventId, isGuest, user.studentId, reloadTick])
-
-  const backendBtnForTimer = fetchedEvent?.nut_bam_dieu_huong
-  useEffect(() => {
-    if (
-      backendBtnForTimer?.trang_thai_nut === "CO_OFFER_WAITLIST" &&
-      backendBtnForTimer.cho_phep_bam
-    ) {
-      const computeRemaining = (): number => {
-        if (typeof backendBtnForTimer.so_giay_offer_con_lai === "number") {
-          return Math.max(0, backendBtnForTimer.so_giay_offer_con_lai)
-        }
-        if (backendBtnForTimer.han_chot_offer) {
-          const diff = Math.floor(
-            (new Date(backendBtnForTimer.han_chot_offer).getTime() -
-              Date.now()) /
-              1000,
-          )
-          if (Number.isFinite(diff)) return Math.max(0, diff)
-        }
-        return 0
+      } finally {
+        pending = false
+        if (active) { setLoadingDetail(false); setCompletedKey(fetchKey) }
       }
-
-      setOfferSecondsLeft(computeRemaining())
-      const timer = setInterval(() => {
-        setOfferSecondsLeft((prev) => {
-          if (prev === null) return null
-          return Math.max(0, prev - 1)
-        })
-      }, 1000)
-      return () => clearInterval(timer)
     }
-    setOfferSecondsLeft(null)
-  }, [
-    backendBtnForTimer?.trang_thai_nut,
-    backendBtnForTimer?.cho_phep_bam,
-    backendBtnForTimer?.han_chot_offer,
-    backendBtnForTimer?.so_giay_offer_con_lai,
-  ])
+    const visibleRefresh = () => { if (document.visibilityState !== "hidden") void refresh() }
+    refreshRef.current = () => { void refresh() }
+    void refresh()
+    const polling = window.setInterval(visibleRefresh, 15000)
+    document.addEventListener("visibilitychange", visibleRefresh)
+    window.addEventListener("focus", visibleRefresh)
+    window.addEventListener("online", visibleRefresh)
+    return () => {
+      active = false
+      refreshRef.current = () => {}
+      clearInterval(polling)
+      document.removeEventListener("visibilitychange", visibleRefresh)
+      window.removeEventListener("focus", visibleRefresh)
+      window.removeEventListener("online", visibleRefresh)
+    }
+  }, [eventId, isGuest, user.studentId, fetchKey])
 
-  if (loadingDetail && !fetchedEvent) {
+  const backendBtnForTimer = fetchedKey === fetchKey ? fetchedEvent?.nut_bam_dieu_huong : undefined
+  const offerDeadline = backendBtnForTimer?.han_chot_offer
+    ? Math.min(new Date(backendBtnForTimer.han_chot_offer).getTime(), new Date(fetchedEvent!.thoi_gian_bat_dau).getTime() - 7200000)
+    : NaN
+  const offerSecondsLeft = backendBtnForTimer?.trang_thai_nut === "CO_OFFER_WAITLIST"
+    ? (Number.isFinite(offerDeadline) ? Math.max(0, Math.ceil((offerDeadline - clockNowMs) / 1000)) : 0)
+    : null
+
+  if ((loadingDetail || completedKey !== fetchKey) && fetchedKey !== fetchKey) {
     return (
       <div className="max-w-7xl mx-auto px-4 py-16 animate-pulse">
         <div className="h-8 bg-slate-200 rounded-xl w-1/3 mb-4" />
@@ -212,8 +218,9 @@ export default function EventDetail({
       <div className="max-w-7xl mx-auto px-4 py-16 text-center">
         <p className="text-slate-500 mb-2">Không tìm thấy thông tin sự kiện.</p>
         {detailError && (
-          <p className="text-xs text-rose-500 mb-4">{detailError}</p>
+          <p role="alert" className="text-xs text-rose-500 mb-4">{`Dữ liệu chưa được xác minh mới: ${detailError}`}</p>
         )}
+        <button type="button" onClick={reloadDetail} className="px-4 py-2 text-indigo-700">Thử lại</button>
         <button
           onClick={onBack}
           className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold text-xs cursor-pointer"
@@ -228,7 +235,7 @@ export default function EventDetail({
     ? (getUserActiveTicket(event.id, user.studentId) ||
        getUserActiveTicket(String(event.ma_su_kien), user.studentId))
     : undefined
-  const status = computeEventStatus(event)
+  const status = computeEventStatus(event, clockNowMs)
   const pct = Math.round((event.registered / event.capacity) * 100)
   const waitlistEntry = !isGuest
     ? getStudentWaitlistEntries(user.studentId).find(
@@ -271,7 +278,7 @@ export default function EventDetail({
       offerSecondsLeft !== null
     ) {
       if (offerSecondsLeft > 0) {
-        ctaLabel = `Bạn có 1 slot đang chờ nhận - Còn ${formatCountdown(offerSecondsLeft)}`
+        ctaLabel = `Bạn có 1 chỗ đang chờ xác nhận - Còn ${formatCountdown(offerSecondsLeft)}`
         ctaEnabled = true
       } else {
         ctaLabel = "Suất chờ đã hết hạn, vui lòng tải lại trạng thái"
@@ -375,7 +382,7 @@ export default function EventDetail({
       if (waitlistEntry) {
         ctaLabel =
           waitlistEntry.trang_thai === "OFFERED"
-            ? "Bạn có 1 slot đang chờ nhận"
+            ? "Bạn có 1 chỗ đang chờ xác nhận"
             : `Bạn đang ở vị trí số ${waitlistEntry.so_thu_tu} trong danh sách chờ`
         ctaEnabled = waitlistEntry.trang_thai === "OFFERED"
         ctaClass =
@@ -389,61 +396,18 @@ export default function EventDetail({
     }
   }
 
-  function buildLocalPrecheckFallback(targetEvent: LiveEvent): BookingPrecheckData {
-    const newStart = new Date(targetEvent.thoi_gian_bat_dau).getTime()
-    const newEnd = new Date(targetEvent.thoi_gian_ket_thuc).getTime()
-
-    const overlaps = tickets
-      .filter((t) => {
-        if (
-          t.studentId !== user.studentId ||
-          t.status === "cancelled" ||
-          t.trang_thai === "DaHuy" ||
-          String(t.ma_su_kien) === String(targetEvent.ma_su_kien)
-        ) {
-          return false
-        }
-        const exStart = t.thoi_gian_bat_dau
-          ? new Date(t.thoi_gian_bat_dau).getTime()
-          : NaN
-        const exEnd = t.thoi_gian_ket_thuc
-          ? new Date(t.thoi_gian_ket_thuc).getTime()
-          : NaN
-        if (!Number.isFinite(newStart) || !Number.isFinite(newEnd) || !Number.isFinite(exStart) || !Number.isFinite(exEnd)) {
-          return false
-        }
-        return newStart < exEnd && newEnd > exStart
-      })
-      .map((t) => {
-        const matchedEvent = getEvent(String(t.ma_su_kien))
-        return {
-          ma_su_kien: t.ma_su_kien || Number(t.eventId) || 0,
-          ten_su_kien: t.ten_su_kien || t.eventTitle,
-          thoi_gian_bat_dau: t.thoi_gian_bat_dau || "",
-          thoi_gian_ket_thuc: t.thoi_gian_ket_thuc || "",
-          khong_gioi_han_slot: Boolean(matchedEvent?.khong_gioi_han_slot),
-          ten_phong: t.ten_phong,
-        }
-      })
-
-    const hasHardConflict =
-      !targetEvent.khong_gioi_han_slot &&
-      overlaps.some((o) => !o.khong_gioi_han_slot)
-
-    return {
-      co_the_dat: !hasHardConflict,
-      khong_gioi_han_slot: Boolean(targetEvent.khong_gioi_han_slot),
-      ly_do_chan: hasHardConflict ? "SCHEDULE_CONFLICT_HARD" : null,
-      canh_bao_trung_lich_mem:
-        !hasHardConflict && overlaps.length > 0
-          ? "Lưu ý: Sự kiện này trùng khung giờ với sự kiện bạn đã đăng ký. Bạn vẫn có thể đăng ký nhưng vui lòng tự cân nhắc sắp xếp thời gian."
-          : null,
-      su_kien_trung: overlaps,
-    }
+  const terminal = event.trang_thai === "COMPLETED" || event.trang_thai === "CANCELLED" || clockNowMs >= new Date(event.thoi_gian_ket_thuc).getTime()
+  const registrationDeadline = new Date(event.khong_gioi_han_slot ? event.thoi_gian_ket_thuc : event.thoi_gian_bat_dau).getTime() - (event.khong_gioi_han_slot ? 0 : 7200000)
+  const registrationClosed = terminal || clockNowMs >= registrationDeadline
+  const registrationAction = !backendBtn || ["DANG_KY", "VAO_WAITLIST", "CHUA_DANG_NHAP", "CO_OFFER_WAITLIST"].includes(backendBtn.trang_thai_nut)
+  if (registrationClosed && !activeTicket && registrationAction) {
+    ctaEnabled = false
+    ctaLabel = terminal ? (event.trang_thai === "CANCELLED" ? "Sự kiện đã bị hủy" : "Sự kiện đã kết thúc") : "Đã đóng đăng ký"
+    ctaClass = "bg-slate-200 text-slate-500 cursor-not-allowed"
   }
 
   async function handleCTA() {
-    if (!ctaEnabled || registering || prechecking || !event) return
+    if (detailError || !ctaEnabled || registering || prechecking || !event) return
 
     if (
       (backendBtn && backendBtn.trang_thai_nut === "CHUA_DANG_NHAP") ||
@@ -483,6 +447,7 @@ export default function EventDetail({
     }
 
     // UC-BOOK-01 Bước 2: Gọi API precheck kiểm tra điều kiện & trùng lịch trước khi mở Modal xác nhận
+    const requestedKey = actionKey.current
     setPrechecking(true)
     let check: BookingPrecheckData
     try {
@@ -491,14 +456,16 @@ export default function EventDetail({
       if (data && (typeof data.co_the_dat === "boolean" || typeof data.du_dieu_kien === "boolean")) {
         check = data
       } else {
-        check = buildLocalPrecheckFallback(event)
+        throw new Error("Chưa xác minh được điều kiện đăng ký.")
       }
     } catch {
-      check = buildLocalPrecheckFallback(event)
+      if (actionKey.current === requestedKey) showToast("Chưa xác minh được điều kiện đăng ký. Vui lòng thử lại.", "error")
+      return
     } finally {
       setPrechecking(false)
     }
 
+    if (actionKey.current !== requestedKey) return
     if (check.ly_do_chan === "SLOT_SOLD_OUT") {
       showToast(
         "Sự kiện vừa hết vé! Hệ thống đã cập nhật sang danh sách chờ.",
@@ -549,8 +516,12 @@ export default function EventDetail({
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+      {detailError && <div role="alert" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+        Không thể cập nhật thông tin. Nội dung đang hiển thị từ lần tải trước. {detailError}
+        <button type="button" onClick={reloadDetail} className="ml-3 underline font-semibold">Thử lại</button>
+      </div>}
       {/* Web Breadcrumb Navigation */}
-      <nav className="flex items-center justify-between gap-4 mb-6">
+      <nav className="flex flex-wrap items-center justify-between gap-4 mb-6">
         <div className="flex items-center gap-2 text-xs sm:text-sm text-slate-500 font-medium">
           <button
             onClick={onBack}
@@ -798,14 +769,14 @@ export default function EventDetail({
                         </p>
                         <p className="text-sm font-bold text-indigo-900 mt-1">
                           {event.dieu_khoan_drl === "Dieu4"
-                            ? "Cộng Điều 4"
-                            : "Cộng Điều 3"}
+                            ? DRL_LABELS.Dieu4
+                            : DRL_LABELS.Dieu3}
                           : +{event.diem_drl_du_kien ?? 0} điểm
                         </p>
                         <p className="text-xs text-indigo-600 mt-0.5">
                           {event.gio_tinh_nguyen > 0
                             ? `Cộng thêm ${event.gio_tinh_nguyen} giờ tình nguyện`
-                            : "Cấp chứng nhận số sau khi đối soát đạt 70%"}
+                            : "Chứng nhận khi đủ điểm danh, khảo sát và điều kiện hưởng ĐRL"}
                         </p>
                       </div>
                     )}
@@ -897,9 +868,7 @@ export default function EventDetail({
                       </p>
                       <p className="text-xs text-indigo-700 mt-1 leading-relaxed">
                         Sinh viên cần hoàn thành cả 2 lượt Check-in khi vào và
-                        Check-out khi kết thúc sự kiện. Thời lượng tham gia tối
-                        thiểu 70% để được tự động xét công nhận điểm rèn luyện và
-                        cấp chứng nhận số.
+                          Check-out khi kết thúc sự kiện. Tham dự từ 30% đến dưới 60% hưởng 50% ĐRL; từ 60% hưởng 100% ĐRL. Chứng nhận còn yêu cầu đã gửi khảo sát và đủ điều kiện theo kết quả đối soát.
                       </p>
                     </div>
                   )}
@@ -945,7 +914,7 @@ export default function EventDetail({
                   />
                 </div>
                 <p className="text-[11px] text-right text-slate-400">
-                  {event.capacity - event.registered > 0
+                  {registrationClosed ? "Đăng ký đã đóng" : event.capacity - event.registered > 0
                     ? "Còn " +
                     (event.capacity - event.registered) +
                     " suất đăng ký"
@@ -982,7 +951,7 @@ export default function EventDetail({
                   <p className="font-semibold text-slate-800">
                     {event.dieu_khoan_drl === "KhongCo"
                       ? "Không cộng điểm rèn luyện"
-                      : `+${event.diem_drl_du_kien ?? 0} Điểm rèn luyện (${event.dieu_khoan_drl === "Dieu4" ? "Điều 4" : "Điều 3"})`}
+                      : `+${event.diem_drl_du_kien ?? 0} Điểm rèn luyện (${DRL_LABELS[event.dieu_khoan_drl || "KhongCo"]})`}
                   </p>
                   <p className="text-slate-500 mt-0.5">
                     {event.gio_tinh_nguyen > 0
@@ -1043,12 +1012,12 @@ export default function EventDetail({
                   <div className="mb-4 p-4 rounded-2xl bg-amber-50/90 border border-amber-200 text-xs space-y-2.5">
                     <div className="flex items-center gap-2 text-amber-900 font-bold">
                       <Clock className="w-4 h-4 text-amber-700 shrink-0" />
-                      <span>Hàng đợi danh sách chờ (FIFO)</span>
+                      <span>Danh sách chờ theo thứ tự đăng ký</span>
                     </div>
                     <p className="text-amber-800 leading-relaxed">
                       Vé chính thức đã phát hết. Khi có sinh viên hủy vé trước{" "}
-                      <b>T-4h</b>, hệ thống tự động gửi Offer cho sinh viên xếp
-                      đầu hàng đợi với Claim Window tối thiểu 15 phút.
+                      <b>4 giờ trước khi bắt đầu</b>, hệ thống tự động gửi Offer cho sinh viên xếp
+                      đầu hàng đợi với ít nhất 15 phút để xác nhận.
                     </p>
 
                     {isOffered ? (
@@ -1101,7 +1070,7 @@ export default function EventDetail({
                                 }
                               }}
                               disabled={
-                                offerSecondsLeft === 0 || processingOfferAction
+                                !!detailError || offerSecondsLeft === 0 || processingOfferAction
                               }
                               className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-bold text-xs shadow-xs cursor-pointer"
                             >
@@ -1111,7 +1080,7 @@ export default function EventDetail({
                             </button>
                             <button
                               type="button"
-                              disabled={processingOfferAction}
+                              disabled={!!detailError || processingOfferAction}
                               onClick={async () => {
                                 if (processingOfferAction) return
                                 setProcessingOfferAction(true)
@@ -1143,18 +1112,18 @@ export default function EventDetail({
                             Vị trí của bạn: <b>#{waitlistPosition}</b>
                           </span>
                           <span className="text-[11px] text-amber-800 bg-amber-200/70 px-2.5 py-0.5 rounded-full font-semibold">
-                            Đang chờ slot trống
+                            Đang chờ chỗ trống
                           </span>
                         </div>
                         <p className="text-[11px] text-amber-700">
                           Hệ thống sẽ gửi email và thông báo đẩy khi có người
-                          hủy vé. Hàng đợi tự động đóng tại mốc T-2h.
+                          hủy vé. Hàng đợi tự động đóng tại mốc 2 giờ trước khi bắt đầu.
                         </p>
                       </div>
                     ) : (
                       <p className="text-[11px] text-amber-700 font-medium">
-                        Hàng đợi tự động đóng trước giờ G 2 tiếng (T-2h). Nhấn
-                        nút bên dưới để lấy số thứ tự FIFO.
+                        Hàng đợi tự động đóng trước giờ G 2 tiếng (2 giờ trước khi bắt đầu). Nhấn
+                        nút bên dưới để nhận số thứ tự trong danh sách chờ.
                       </p>
                     )}
                   </div>
@@ -1164,7 +1133,7 @@ export default function EventDetail({
             {/* Big CTA Action Button */}
             <button
               onClick={handleCTA}
-              disabled={!ctaEnabled || registering || prechecking}
+              disabled={!!detailError || !ctaEnabled || registering || prechecking}
               className={`w-full py-3.5 rounded-2xl font-display font-bold text-sm transition-all ${
                 !ctaEnabled || registering || prechecking
                   ? "cursor-not-allowed"
@@ -1211,12 +1180,12 @@ export default function EventDetail({
               <span>Chia sẻ liên kết sự kiện</span>
             </button>
 
-            {isGuest ? (
+            {isGuest && !registrationClosed ? (
               <p className="text-[11px] text-slate-400 text-center mt-3 leading-relaxed">
                 Nhấn để chuyển sang trang đăng nhập tài khoản sinh viên và hoàn
                 tất giữ chỗ.
               </p>
-            ) : (
+            ) : isGuest ? null : (
               <p className="text-[11px] text-slate-400 text-center mt-3 leading-relaxed">
                 Mã vé điện tử và QR check-in được lưu trực tiếp vào mục Vé của
                 tôi.
@@ -1232,7 +1201,7 @@ export default function EventDetail({
               <span className="font-medium text-slate-700">
                 ctsv@uit.edu.vn
               </span>{" "}
-              nếu cần hỗ trợ đăng ký.
+              nếu cần hỗ trợ về sự kiện.
             </p>
           </div>
         </div>
@@ -1254,7 +1223,7 @@ export default function EventDetail({
               </span>
               <div>
                 <h2 className="font-display font-bold text-lg text-navy">
-                  Đăng ký vào hàng chờ vé FIFO
+                  Đăng ký vào danh sách chờ vé
                 </h2>
                 <p className="text-xs text-slate-500">{event.title}</p>
               </div>
@@ -1264,8 +1233,8 @@ export default function EventDetail({
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-start gap-2.5">
                 <span className="font-bold text-indigo text-sm">1.</span>
                 <p>
-                  <b>Nguyên tắc FIFO</b>: Phục vụ nghiêm ngặt theo thứ tự "Vào
-                  trước - Ra trước". Khi có sinh viên hủy vé trước T-4h, người
+                  <b>Thứ tự nhận vé</b>: Phục vụ nghiêm ngặt theo thứ tự "Vào
+                  trước - Ra trước". Khi có sinh viên hủy vé trước 4 giờ trước khi bắt đầu, người
                   đứng đầu sẽ nhận Offer.
                 </p>
               </div>
@@ -1273,7 +1242,7 @@ export default function EventDetail({
                 <span className="font-bold text-amber-700 text-sm">2.</span>
                 <p>
                   <b>Kiểm tra trùng lịch tự động</b>: Lưu ý rằng nếu đến lượt
-                  được Offer mà bạn đang giữ vé của sự kiện giới hạn slot khác
+                  được Offer mà bạn đang giữ vé của sự kiện giới hạn chỗ khác
                   trùng giờ, lượt của bạn sẽ bị bỏ qua và hệ thống sẽ chuyển
                   slot cho người kế tiếp.
                 </p>
@@ -1281,15 +1250,13 @@ export default function EventDetail({
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-start gap-2.5">
                 <span className="font-bold text-indigo text-sm">3.</span>
                 <p>
-                  <b>Cửa sổ nhận vé (Claim Window)</b>: min(NOW() + 60m, T-2h).
-                  Ngưỡng sàn tối thiểu 15 phút. Hệ thống không cấp Offer mới khi
-                  còn dưới 15 phút.
+                  <b>Thời hạn nhận vé</b>: Bạn có tối đa 60 phút để xác nhận, và phải nhận trước giờ bắt đầu ít nhất 2 giờ. Hệ thống chỉ gửi lượt giữ chỗ khi còn ít nhất 15 phút để phản hồi.
                 </p>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-start gap-2.5">
                 <span className="font-bold text-indigo text-sm">4.</span>
                 <p>
-                  <b>Đóng hàng đợi tại T-2h</b>: Toàn bộ danh sách chờ tự động
+                  <b>Đóng hàng đợi tại 2 giờ trước khi bắt đầu</b>: Toàn bộ danh sách chờ tự động
                   đóng trước giờ khai mạc 2 tiếng.
                 </p>
               </div>
@@ -1402,7 +1369,7 @@ export default function EventDetail({
               <div className="mb-4 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-1.5">
                 <div className="flex items-center gap-2 font-bold text-rose-800">
                   <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                  <span>Không thể đăng ký do trùng lịch giới hạn slot!</span>
+                  <span>Không thể đăng ký do trùng lịch giới hạn chỗ!</span>
                 </div>
                 <p className="leading-relaxed">
                   Bạn đang giữ vé của sự kiện giới hạn slot{" "}
@@ -1410,7 +1377,7 @@ export default function EventDetail({
                     '{(precheckData.su_kien_trung?.find((ev) => !ev.khong_gioi_han_slot) ?? precheckData.su_kien_trung?.[0])?.ten_su_kien || "khác"}'
                   </b>{" "}
                   diễn ra trùng khung giờ. Để tránh chiếm chỗ ảo, vui lòng hủy vé
-                  sự kiện cũ (trước mốc T-4h) nếu muốn tham gia sự kiện này.
+                  sự kiện cũ (trước mốc 4 giờ trước khi bắt đầu) nếu muốn tham gia sự kiện này.
                 </p>
               </div>
             )}

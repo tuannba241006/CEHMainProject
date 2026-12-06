@@ -23,7 +23,6 @@ import {
   Info,
   ShieldCheck,
   Search,
-  Check,
 } from "lucide-react"
 
 interface Props {
@@ -34,26 +33,46 @@ interface Props {
 export default function Achievements({ onBack, onVerify }: Props) {
   const { user } = useUser()
   const { showToast } = useToast()
-  const { attendanceRecords, certificates } = useApp()
+  const { certificates } = useApp()
   const [preview, setPreview] = useState<Certificate | null>(null)
   const [remoteCertificates, setRemoteCertificates] = useState<Certificate[] | null>(null)
   const [remoteTickets, setRemoteTickets] = useState<ContractTicket[] | null>(null)
   const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState("")
+  const [reloadTick, setReloadTick] = useState(0)
 
   useEffect(() => {
     let active = true
     async function loadAchievements() {
       setLoading(true)
+      setLoadError("")
       try {
+        async function loadHistory() {
+          const all: ContractTicket[] = []
+          let page = 1
+          let lastPage = 1
+          do {
+            const response = await ticketsService.mine({ tab: "history", limit: 100, page })
+            all.push(...response.data)
+            lastPage = Number(response.meta?.tong_so_trang ?? response.meta?.last_page ?? 1)
+            page++
+          } while (active && page <= lastPage)
+          return { data: all }
+        }
         const [certRes, tckRes] = await Promise.allSettled([
           certificatesService.mine(),
-          ticketsService.mine(),
+          loadHistory(),
         ])
         if (certRes.status === "fulfilled" && certRes.value?.data && Array.isArray(certRes.value.data) && active) {
           setRemoteCertificates(certRes.value.data as unknown as Certificate[])
         }
         if (tckRes.status === "fulfilled" && tckRes.value?.data && Array.isArray(tckRes.value.data) && active) {
           setRemoteTickets(tckRes.value.data)
+        }
+        if (active && (certRes.status === "rejected" || tckRes.status === "rejected")) {
+          setLoadError("Không thể tải đầy đủ kết quả. Vui lòng thử lại.")
+          if (tckRes.status === "rejected") setRemoteTickets([])
+          if (certRes.status === "rejected") setRemoteCertificates([])
         }
       } catch {
         // keep local context fallback
@@ -65,7 +84,7 @@ export default function Achievements({ onBack, onVerify }: Props) {
     return () => {
       active = false
     }
-  }, [])
+  }, [reloadTick])
 
   const handleDownloadCertificate = async (certId: number | string) => {
     try {
@@ -84,37 +103,29 @@ export default function Achievements({ onBack, onVerify }: Props) {
     return remoteTickets
       .filter((t) => t.trang_thai === "DaCheckOut" || t.thoi_gian_check_in)
       .map((t) => {
-        const rawRate = Number(t.ti_le_drl) || 0
-        const ratePercent = rawRate > 1 ? rawRate : rawRate * 100
-        const basePoints = t.diem_drl_du_kien || 5
-        const isFull = ratePercent >= 60
-        const isPartial = ratePercent >= 30 && ratePercent < 60
-        const points = isFull ? basePoints : isPartial ? Math.round(basePoints * 0.5 * 10) / 10 : 0
         return {
           id: `AT-TCK-${t.ma_dang_ky}`,
           eventId: `EVT${t.ma_su_kien}`,
           title: t.ten_su_kien,
           studentId: user.studentId,
           studentName: user.name,
-          checkin: t.thoi_gian_check_in ? new Date(t.thoi_gian_check_in).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) : "08:30",
-          checkout: t.thoi_gian_check_out ? new Date(t.thoi_gian_check_out).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) : "11:30",
-          validMinutes: 150,
-          participationRatio: ratePercent,
-          proposedPoints: basePoints,
-          officialPoints: points,
-          certificateEligible: isFull,
-          status: (ratePercent >= 30 ? "recognized" : "pending") as "recognized" | "pending",
-          approvedBy: "Phòng Công tác Sinh viên (P.CTSV)",
-          approvedAt: t.thoi_gian_check_out ? new Date(t.thoi_gian_check_out).toLocaleDateString("vi-VN") : "16/09/2026",
-          ruleVersion: "DK-2026.1",
+          checkin: t.thoi_gian_check_in ? new Date(t.thoi_gian_check_in).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }) : "Chưa có dữ liệu",
+          checkout: t.thoi_gian_check_out ? new Date(t.thoi_gian_check_out).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }) : "Chưa có dữ liệu",
+          validMinutes: t.thoi_luong_tham_du_phut ?? null,
+          participationRatio: t.ty_le_tham_du_pct ?? null,
+          proposedPoints: t.diem_drl_du_kien,
+          officialPoints: t.diem_cong_thuc_nhan ?? undefined,
+          certificateEligible: t.co_the_nhan_chung_nhan,
+          status: (t.da_chot_drl ? "recognized" : "pending") as "recognized" | "pending",
+          ruleVersion: "",
         }
       })
   }, [remoteTickets, user.studentId, user.name])
 
   const myResults =
-    mappedTicketsAsResults.length > 0
+    remoteTickets !== null
       ? mappedTicketsAsResults
-      : attendanceRecords.filter((row) => row.studentId === user.studentId)
+      : []
 
   const myCertificates = useMemo(() => {
     if (remoteCertificates) {
@@ -126,8 +137,9 @@ export default function Achievements({ onBack, onVerify }: Props) {
         eventTitle: c.eventTitle || c.ten_su_kien || "Sự kiện học thuật",
         studentId: user.studentId,
         studentName: user.name,
+        recipientName: user.name,
         issuedAt: c.issuedAt || c.ngay_cap,
-        issuer: c.issuer || c.don_vi_to_chuc || "Khoa Hệ thống Thông tin",
+        issuer: c.issuer || c.don_vi_to_chuc || "Chưa có dữ liệu",
         status: c.da_thu_hoi ? "revoked" : (c.status || "valid"),
         hash: c.ma_hash || c.hash,
         pdfUrl: c.file_pdf_url || c.pdfUrl,
@@ -142,6 +154,7 @@ export default function Achievements({ onBack, onVerify }: Props) {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+      {loadError && <p role="alert" className="mb-4 text-rose-700">{loadError} <button onClick={() => setReloadTick(t => t + 1)} className="underline">Thử lại</button></p>}
       {/* Web Breadcrumb */}
       <nav className="flex flex-wrap items-center justify-between gap-4 mb-6">
         <div className="flex items-center gap-2 text-xs sm:text-sm text-slate-500 font-medium">
@@ -183,7 +196,7 @@ export default function Achievements({ onBack, onVerify }: Props) {
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
               Bảng đối soát thời lượng tham gia thực tế, tỷ lệ hiện diện sự kiện (&Delta;t), 
-              điểm rèn luyện được Phòng CTSV công nhận và kho chứng nhận số ký mã hash định danh.
+              điểm từ hoạt động CEH và kho chứng nhận có mã xác thực.
             </p>
           </div>
 
@@ -191,13 +204,13 @@ export default function Achievements({ onBack, onVerify }: Props) {
           <div className="grid grid-cols-2 sm:grid-cols-2 gap-3 shrink-0">
             <div className="bg-slate-800/90 rounded-xl border border-slate-700/80 p-4 text-center min-w-[140px]">
               <p className="text-[11px] text-slate-400 uppercase tracking-wider font-semibold">
-                Điểm ĐRL Tích Lũy
+                Điểm hoạt động CEH
               </p>
               <div className="font-display font-bold text-3xl sm:text-4xl text-emerald-400 mt-1">
                 +{officialContribution}
               </div>
               <p className="text-[10px] text-slate-400 mt-0.5">
-                Đã được CTSV phê duyệt
+                Kết quả hoạt động CEH
               </p>
             </div>
 
@@ -218,7 +231,7 @@ export default function Achievements({ onBack, onVerify }: Props) {
         <div className="mt-6 pt-4 border-t border-slate-800 flex items-center gap-2.5 text-xs text-slate-400">
           <Info className="w-4 h-4 text-indigo-400 shrink-0" />
           <span>
-            Quy định: Điểm hoạt động này được đối soát tự động từ hệ thống check-in/out hai chiều và chuyển định kỳ vào bảng điểm rèn luyện chính thức của nhà trường.
+            Kết quả tại CEH được đối soát từ Check-in/Check-out và khảo sát; điểm rèn luyện học kỳ chính thức theo quy trình của nhà trường.
           </span>
         </div>
       </div>
@@ -262,18 +275,19 @@ export default function Achievements({ onBack, onVerify }: Props) {
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <h3 className="font-semibold text-sm text-slate-900 leading-snug">
-                        {(row as { title?: string }).title || "Ngày hội nghề nghiệp AI & Kỹ thuật dữ liệu"}
+                        {(row as { title?: string }).title || "Chưa có tên sự kiện"}
                       </h3>
                       <div className="flex items-center gap-3 text-xs text-slate-500 mt-1.5">
                         <span className="flex items-center gap-1">
                           <Clock className="w-3.5 h-3.5 text-slate-400" />
-                          Thời lượng: <strong className="text-slate-800">{row.validMinutes} phút</strong>
+                          Thời lượng: <strong className="text-slate-800">{row.validMinutes == null ? "Chưa có dữ liệu" : `${row.validMinutes} phút`}</strong>
                         </span>
                         <span>·</span>
                         <span>
-                          Tỷ lệ (&Delta;t): <strong className="text-slate-800">{row.participationRatio}%</strong>
+                          Tỷ lệ tham dự: <strong className="text-slate-800">{row.participationRatio == null ? "Chưa có dữ liệu" : `${row.participationRatio}%`}</strong>
                         </span>
                       </div>
+                      <p className="text-xs text-slate-600 mt-2">Điểm thực nhận CEH: {row.officialPoints ?? "Chưa có dữ liệu"}</p>
                     </div>
 
                     <span
@@ -284,22 +298,11 @@ export default function Achievements({ onBack, onVerify }: Props) {
                       }`}
                     >
                       {row.status === "recognized"
-                        ? `+${row.officialPoints} điểm chính thức`
-                        : "Đang thẩm định"}
+                        ? `${row.officialPoints ?? "Chưa có dữ liệu"} điểm CEH · Đã khóa chốt`
+                        : "Đang đối soát"}
                     </span>
                   </div>
 
-                  {row.approvedBy && (
-                    <div className="pt-3 border-t border-slate-200 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5">
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>Đã duyệt bởi: <strong className="text-slate-700">{row.approvedBy}</strong></span>
-                      </span>
-                      <span className="text-slate-400 font-mono text-[10px]">
-                        Quy tắc {row.ruleVersion} · {row.approvedAt}
-                      </span>
-                    </div>
-                  )}
                 </div>
               ))}
             </div>
@@ -330,7 +333,7 @@ export default function Achievements({ onBack, onVerify }: Props) {
                 Chưa có chứng nhận số
               </p>
               <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
-                Chứng nhận số chính thức sẽ được Phòng CTSV ban hành sau khi sự kiện kết thúc và duyệt kết quả đối soát.
+                Hoàn thành Check-in/Check-out, khảo sát và đủ điều kiện để tải chứng nhận từ ví vé.
               </p>
             </div>
           ) : (
@@ -357,7 +360,7 @@ export default function Achievements({ onBack, onVerify }: Props) {
                         </span>
                       </p>
                       <p className="text-[11px] text-slate-400">
-                        Ngày cấp: {cert.ngay_cap || cert.issuedAt || "Đang xử lý"}
+                        Ngày cấp: {cert.ngay_cap || cert.issuedAt ? new Date(cert.ngay_cap || cert.issuedAt!).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }) : "Chưa có dữ liệu"}
                       </p>
                     </div>
                     <CertificateBadge status={cert.status} />

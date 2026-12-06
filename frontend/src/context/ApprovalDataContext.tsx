@@ -1,4 +1,5 @@
-import { createContext, useContext, useState, useEffect, type ReactNode } from "react"
+import { isApiMode } from "../api/config"
+import { createContext, useContext, useState, useEffect, useRef, type ReactNode } from "react"
 import { eventsService } from "../api/services/events.service"
 import { certificatesService } from "../api/services/certificates.service"
 import { getApiErrorMessage } from "../api/errors"
@@ -59,6 +60,7 @@ export type ApprovalStatus =
   | "affairs_revision"
   | "affairs_rejected"
   | "approved"
+  | "cancelled"
 
 export interface ApprovalHistory {
   id: string
@@ -69,6 +71,7 @@ export interface ApprovalHistory {
 }
 
 export interface ApprovalCase {
+  facultyId?: number | null
   id: string
   eventId: string
   title: string
@@ -338,6 +341,8 @@ export interface ApprovalDataContextType {
     certificateId: string,
   ) => { success: boolean; certificate?: Certificate; error?: string }
   verifyCertificate: (code: string) => Certificate | undefined
+  approvalLoading: boolean
+  approvalError: string | null
   refreshReviewQueue: () => Promise<void>
 }
 
@@ -345,20 +350,35 @@ const ApprovalDataContext = createContext<ApprovalDataContextType | null>(null)
 
 export function ApprovalDataProvider({ children }: { children: ReactNode }) {
   const { authenticated, role, user } = useUser()
-  const [approvalCases, setApprovalCases] = useState<ApprovalCase[]>(SEED_APPROVALS)
-  const [surveyResponses, setSurveyResponses] = useState<SurveyResponse[]>(SEED_SURVEYS)
-  const [certificates, setCertificates] = useState<Certificate[]>(SEED_CERTIFICATES)
+  const [approvalCases, setApprovalCases] = useState<ApprovalCase[]>(isApiMode() ? [] : SEED_APPROVALS)
+  const [surveyResponses, setSurveyResponses] = useState<SurveyResponse[]>(isApiMode() ? [] : SEED_SURVEYS)
+  const [certificates, setCertificates] = useState<Certificate[]>(isApiMode() ? [] : SEED_CERTIFICATES)
 
+  const queueRequest = useRef(0)
+  const [approvalLoading, setApprovalLoading] = useState(false)
+  const [approvalError, setApprovalError] = useState<string | null>(null)
   async function refreshReviewQueue() {
-    if (!authenticated || role === "student") return
+    const request = ++queueRequest.current
+    if (!authenticated || role === "student") { setApprovalCases([]); return }
+    setApprovalLoading(true)
+    setApprovalError(null)
+    if (isApiMode()) setApprovalCases([])
     try {
       const isOrganizer = role === "organizer" || (role as string) === "ToChuc"
       const isAdmin = role === "admin" || (role as string) === "Admin"
       const res = isOrganizer || isAdmin
         ? await eventsService.organizerList({ limit: 100 })
-        : await eventsService.reviewQueue()
+        : await eventsService.reviewQueue({ limit: 100 })
+      const rows = [...res.data]
+      const lastPage = res.meta?.last_page ?? 1
+      for (let page = 2; page <= lastPage; page++) {
+        if (request !== queueRequest.current) return
+        const next = isOrganizer || isAdmin ? await eventsService.organizerList({ limit: 100, page }) : await eventsService.reviewQueue({ limit: 100, page })
+        rows.push(...next.data)
+      }
+      if (request !== queueRequest.current) return
       if (res.data && Array.isArray(res.data)) {
-        const apiCases: ApprovalCase[] = res.data
+        const apiCases: ApprovalCase[] = rows
           .filter((card) => {
             if (isAdmin) {
               return [
@@ -404,7 +424,8 @@ export function ApprovalDataProvider({ children }: { children: ReactNode }) {
               eventId: String(card.ma_su_kien),
               title: card.ten_su_kien,
               unit: unitName,
-              faculty: resolveFacultyFromUnit(card.ten_don_vi_host),
+              faculty: isApiMode() ? "" : resolveFacultyFromUnit(card.ten_don_vi_host),
+              facultyId: card.ma_khoa_quan_ly,
               submitter: unitName,
               speaker: card.dien_gia || "",
               topicName: card.ten_chuyen_de || "",
@@ -438,20 +459,19 @@ export function ApprovalDataProvider({ children }: { children: ReactNode }) {
             }
           })
 
-        if (apiCases.length > 0) {
-          setApprovalCases(apiCases)
-        }
+        setApprovalCases(apiCases)
       }
-    } catch {
-      // Keep static
+    } catch (error) {
+      if (request === queueRequest.current) { setApprovalCases([]); setApprovalError(getApiErrorMessage(error)) }
+    } finally {
+      if (request === queueRequest.current) setApprovalLoading(false)
     }
   }
 
   useEffect(() => {
-    if (authenticated && role !== "student") {
-      void refreshReviewQueue()
-    }
-  }, [authenticated, role])
+    void refreshReviewQueue()
+    return () => { queueRequest.current++ }
+  }, [authenticated, role, user.ma_tai_khoan])
 
   function saveApprovalDraft(
     input: Partial<ApprovalCase> & Pick<ApprovalCase, "title">,
@@ -704,6 +724,8 @@ export function ApprovalDataProvider({ children }: { children: ReactNode }) {
         replaceCertificate,
         verifyCertificate,
         refreshReviewQueue,
+        approvalLoading,
+        approvalError,
       }}
     >
       {children}

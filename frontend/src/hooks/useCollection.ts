@@ -17,8 +17,11 @@ export function useCollection<T extends object>(
   seed: T[],
   idKey: keyof T & string,
   remote: Remote<T>,
+  options: { cache?: boolean } = {},
 ) {
+  const cache = options.cache !== false
   const [items, setItems] = useState<T[]>(() => {
+    if (!cache) return seed
     try {
       const raw = localStorage.getItem(`ceh_demo_${key}`)
       if (raw) return JSON.parse(raw) as T[]
@@ -51,12 +54,13 @@ export function useCollection<T extends object>(
   }, [reload])
 
   useEffect(() => {
+    if (!cache) return
     try {
       localStorage.setItem(`ceh_demo_${key}`, JSON.stringify(items))
     } catch {
       /* ignore */
     }
-  }, [items, key])
+  }, [items, key, cache])
 
   const save = async (item: T, isNew: boolean) => {
     const id = item[idKey] as number

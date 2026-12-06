@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Services\DrlService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -72,6 +73,10 @@ class EventManageDetailResource extends JsonResource
 
         return [
             'ma_su_kien' => (int) $this->ma_su_kien,
+            'ma_don_vi_to_chuc' => (int) $this->ma_don_vi_to_chuc,
+            'ma_khoa_quan_ly' => $hostUnit?->loai_don_vi === 'Khoa'
+                ? (int) $hostUnit->ma_don_vi_to_chuc
+                : $hostUnit?->ma_don_vi_cha,
             'ten_su_kien' => (string) $this->ten_su_kien,
             'anh_bia' => $this->anh_bia,
             'dien_gia' => $this->dien_gia,
@@ -117,6 +122,7 @@ class EventManageDetailResource extends JsonResource
             'thoi_gian_mo_cong_check_in' => $this->thoi_gian_mo_cong_check_in?->toIso8601String(),
             'cong_check_out_mo' => (bool) $this->cong_check_out_mo,
             'da_chot_drl' => (bool) $this->da_chot_drl,
+            'drl_lock_status' => app(DrlService::class)->lockStatus($this->resource),
             'thoi_gian_chot_drl' => $this->thoi_gian_chot_drl?->toIso8601String(),
             'lich_su_kiem_duyet' => $auditLogs,
             'thoi_gian_tao' => $this->thoi_gian_tao?->copy()->setTimezone('Asia/Ho_Chi_Minh')->toIso8601String(),

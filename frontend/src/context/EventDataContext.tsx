@@ -1,5 +1,6 @@
-import { createContext, useContext, useState, useEffect, type ReactNode } from "react"
-import { tokenStore } from "../api/config"
+import { createContext, useContext, useState, useEffect, useRef, useMemo, type ReactNode } from "react"
+import { useUser } from "./UserContext"
+import { serverNow } from "../lib/serverTime"
 import {
   EVENTS,
   type Topic,
@@ -57,6 +58,7 @@ export interface LiveEvent {
   schedule: { time: string; title: string }[]
   don_vi_host?: OrganizationSummary
   ma_don_vi_to_chuc?: number
+  danh_sach_ma_dong_to_chuc?: number[]
   coHosts?: string[]
   status?: string
   so_luong_da_dang_ky?: number
@@ -64,18 +66,20 @@ export interface LiveEvent {
   points?: number
 }
 
-export function computeEventStatus(e: LiveEvent): EventStatus {
+export function computeEventStatus(e: LiveEvent, nowMs = serverNow()): EventStatus {
   if (e.isCancelled || e.trang_thai === "CANCELLED") return "closed"
   const endMs = e.thoi_gian_ket_thuc
     ? new Date(e.thoi_gian_ket_thuc).getTime()
     : 0
-  if (e.trang_thai === "COMPLETED" || (endMs > 0 && endMs <= Date.now())) {
+  if (e.trang_thai === "COMPLETED" || (endMs > 0 && endMs <= nowMs)) {
     return "ended"
   }
   const rawTrangThai = String(e.trang_thai || "").toUpperCase()
-  if (rawTrangThai === "HAPPENING" || rawTrangThai === "DANG_DIEN_RA" || e.status === "happening") {
+  if (rawTrangThai === "HAPPENING" || rawTrangThai === "DANG_DIEN_RA" || e.status === "happening" || (e.trang_thai === "PUBLISHED" && nowMs >= Date.parse(e.thoi_gian_bat_dau))) {
     return "happening"
   }
+  const startMs = new Date(e.thoi_gian_bat_dau).getTime()
+  if (!e.khong_gioi_han_slot && Number.isFinite(startMs) && nowMs >= startMs - 7200000) return "closed"
   if (!e.registrationOpen) return "closed"
   if (e.khong_gioi_han_slot) return "open"
   if (
@@ -235,7 +239,7 @@ export function mapContractEventToLiveEvent(
             : isNearlyFull
               ? "nearly_full"
               : "open"
-  const nowMs = Date.now()
+  const nowMs = serverNow()
   const startMs = card.thoi_gian_bat_dau
     ? new Date(card.thoi_gian_bat_dau).getTime()
     : 0
@@ -263,7 +267,7 @@ export function mapContractEventToLiveEvent(
   const benefits: string[] = []
   if (drlRule !== "KhongCo") {
     benefits.push(
-      `Cộng ${drlPoints} điểm ĐRL (${drlRule === "Dieu4" ? "Điều 4" : "Điều 3"})`,
+      `Cộng ${drlPoints} điểm ĐRL (${drlRule === "Dieu4" ? "Nhóm 4 – Ý thức công dân trong quan hệ cộng đồng" : "Nhóm 3 – Hoạt động chính trị, xã hội, văn hóa, văn nghệ, thể thao, phòng chống tệ nạn xã hội"})`,
     )
     benefits.push("Chứng nhận tham gia hội thảo / hoạt động chính quy")
   } else {
@@ -276,6 +280,8 @@ export function mapContractEventToLiveEvent(
 
   return {
     ma_su_kien: card.ma_su_kien,
+    ma_don_vi_to_chuc: card.ma_don_vi_to_chuc,
+    danh_sach_ma_dong_to_chuc: card.danh_sach_ma_dong_to_chuc,
     ten_su_kien: card.ten_su_kien,
     anh_bia:
       card.anh_bia ||
@@ -299,7 +305,7 @@ export function mapContractEventToLiveEvent(
     mo_ta: description,
     lo_trinh: rawAgenda,
     doi_tuong_tham_gia: detail.doi_tuong_tham_gia || "Sinh viên toàn trường",
-    da_chot_drl: false,
+    da_chot_drl: rawCard.da_chot_drl === true || rawCard.da_chot_drl === 1,
 
     id,
     title: card.ten_su_kien,
@@ -355,24 +361,26 @@ export interface EventDataContextType {
 const EventDataContext = createContext<EventDataContextType | null>(null)
 
 export function EventDataProvider({ children }: { children: ReactNode }) {
+  const { authenticated, role, user } = useUser()
+  const actorScope = useMemo(() => ({}), [authenticated, role, user.ma_tai_khoan])
+  const activeActorScope = useRef<object | null>(actorScope)
+  const requestGeneration = useRef(0)
   const [events, setEvents] = useState<LiveEvent[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   async function refetch() {
+    if (activeActorScope.current !== actorScope) return
+    const generation = ++requestGeneration.current
     setLoading(true)
     setError(null)
     try {
-      const hasAuth =
-        typeof window !== "undefined" &&
-        (Boolean(sessionStorage.getItem("ceh_demo_role")) ||
-          Boolean(sessionStorage.getItem("ceh_demo_email")) ||
-          Boolean(tokenStore.get()))
+      const canManage = authenticated && ["organizer", "faculty_manager", "admin", "student_affairs"].includes(role || "")
 
       const combinedCards: EventCard[] = []
       const seenIds = new Set<number>()
 
-      if (hasAuth) {
+      if (canManage) {
         try {
           const orgRes = await eventsService.organizerList({ limit: 100 })
           if (orgRes && Array.isArray(orgRes.data)) {
@@ -408,19 +416,22 @@ export function EventDataProvider({ children }: { children: ReactNode }) {
           }
         }
       }
-      if (combinedCards.length > 0) {
-        setEvents(combinedCards.map(mapContractEventToLiveEvent))
-      }
+      if (generation === requestGeneration.current) setEvents(combinedCards.map(mapContractEventToLiveEvent))
     } catch (err) {
-      if (!isAuthError(err)) setError(getApiErrorMessage(err))
+      if (generation === requestGeneration.current && !isAuthError(err)) setError(getApiErrorMessage(err))
     } finally {
-      setLoading(false)
+      if (generation === requestGeneration.current) setLoading(false)
     }
   }
 
   useEffect(() => {
+    activeActorScope.current = actorScope
+    setEvents([])
     void refetch()
-  }, [])
+    return () => { requestGeneration.current++; activeActorScope.current = null }
+    // refetch belongs to this actor's render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actorScope])
 
   function getEvent(id: string) {
     return events.find((e) => e.id === id || String(e.ma_su_kien) === id)

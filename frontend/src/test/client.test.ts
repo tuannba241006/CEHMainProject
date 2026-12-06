@@ -68,6 +68,21 @@ describe("API Client & TokenStore (frontend/src/api/client.ts)", () => {
     expect(calledUrl).not.toContain("empty=")
   })
 
+  it("keeps the operator login when an independent kiosk token is revoked", async () => {
+    tokenStore.set("operator-token")
+    sessionStorage.setItem("ceh_demo_role", "organizer")
+    const fetchRequest = vi.fn().mockResolvedValue({
+      ok: false, status: 401,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => ({ success: false, error: "KIOSK_TOKEN_INVALID" }),
+    })
+    global.fetch = fetchRequest
+    await expect(api.get("/kiosk/totp-stream", { kioskToken: "revoked-kiosk" })).rejects.toMatchObject({ code: "KIOSK_TOKEN_INVALID" })
+    expect(tokenStore.get()).toBe("operator-token")
+    expect(sessionStorage.getItem("ceh_demo_role")).toBe("organizer")
+    expect(fetchRequest).toHaveBeenCalledTimes(1)
+  })
+
   it("should attach X-XSRF-TOKEN header when XSRF-TOKEN cookie exists", async () => {
     document.cookie = "XSRF-TOKEN=mock-sanctum-xsrf-token-xyz; path=/"
 

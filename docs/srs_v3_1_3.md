@@ -47,7 +47,7 @@
 | **Soft Hold 48h** | Temporary Venue Hold | Cơ chế giữ chỗ phòng hội trường tạm thời tối đa 48 giờ trong lúc chờ các đơn vị đồng tổ chức xác nhận đồng ý (`WAITING_COHOST_CONFIRM`). | 
 | **Event-scoped Role** | Event-scoped Authorization | Quyền hạn chỉ có hiệu lực trong phạm vi một sự kiện cụ thể (ví dụ: Sinh viên được gán làm Staff soát vé cho sự kiện X). | 
 | **HMAC** | Hash-based Message Authentication Code | Cơ chế xác thực thông điệp dựa trên hàm băm mật mã (SHA-256) kết hợp với Khóa bí mật độc lập (Secret Key) để chống làm giả vé cá nhân và chứng nhận số. | 
-| **TOTP** | Time-based One-Time Password | Thuật toán sinh mã dùng một lần theo thời gian (RFC 6238), tự động xoay vòng mã Dynamic QR trên màn chiếu mỗi 30 giây phục vụ điểm danh 2 chiều. | 
+| **TOTP** | Time-based One-Time Password | Tên gọi cũ của mã điểm danh theo thời gian. Hiện dùng QR có chữ ký HMAC-SHA256 và mã nhập tay 8 ký tự, xoay mỗi 10 giây, bù trễ tối đa 2 giây; không phải mã TOTP 6 số RFC 6238. |
 | **Device Binding** | Device Identifier Anti-Fraud | Cơ chế lưu mã định danh thiết bị độc lập với phiên đăng nhập để phát hiện hành vi dùng 1 điện thoại quét điểm danh hộ cho nhiều tài khoản trong cùng một sự kiện, kết hợp với Staff giám sát hiện trường. | 
 | **FIFO** | First In, First Out | Nguyên tắc xếp hàng "Vào trước - Ra trước" áp dụng cho Hàng đợi Danh sách Chờ (Waitlist). | 
 | **Drain Window** | Queue Drain Period | Khoảng thời gian từ mốc $T - 4\text{h}$ (khóa hủy vé) đến mốc $T - 2\text{h}$ (đóng Waitlist) nhằm giải quyết dứt điểm các suất offer còn tồn đọng trước khi sự kiện diễn ra. | 
@@ -85,7 +85,7 @@ Hệ thống giải quyết trọn vẹn vòng đời quản lý và vận hành
 
  7. **Quản lý Vé & Hủy vé (TCK):** Ví vé cá nhân tích hợp Screen Wake Lock API, cơ chế khóa hủy vé tại mốc $T - 4\text{h}$ và cửa sổ giải phóng tồn đọng (Drain Window) từ $T - 4\text{h}$ đến $T - 2\text{h}$.
 
- 8. **Vận hành Điểm danh & Chống Gian lận (OPS):** Kiosk Dynamic TOTP QR xoay vòng 30 giây (mở Check-in từ $T - 30\text{m}$ độc lập với cron trạng thái), khóa Check-out $T_{end} - 25\text{m}$ kèm Fallback tự động khi hết giờ, phòng thủ đa tầng kết hợp Device Binding và Staff đối soát thẻ sinh viên, tính thời lượng thực tế $\Delta t$ chuẩn xác.
+ 8. **Vận hành Điểm danh & Chống Gian lận (OPS):** Kiosk Dynamic TOTP QR xoay vòng 10 giây (mở Check-in từ $T - 30\text{m}$ độc lập với cron trạng thái), khóa Check-out $T_{end} - 25\text{m}$ kèm Fallback tự động khi hết giờ, phòng thủ đa tầng kết hợp Device Binding và Staff đối soát thẻ sinh viên, tính thời lượng thực tế $\Delta t$ chuẩn xác.
 
  9. **Khảo sát Đánh giá, Chứng nhận & Điểm Rèn Luyện (FEED, CERT, DRL):** Khảo sát feedback trong 48 giờ, cấp e-Certificate PDF có chữ ký số HMAC-SHA256 (che mờ PII theo Nghị định 13/2023/NĐ-CP, hỗ trợ thu hồi), khóa chốt và xuất danh sách ĐRL chuẩn mẫu CTSV.
 
@@ -192,7 +192,7 @@ stateDiagram-v2
 
 ## 1.6. Các giả định và phụ thuộc hệ thống (Assumptions & Dependencies)
 
-1. **Hạ tầng Mạng & Đồng bộ Thời gian:** Máy chủ ứng dụng (Backend) và Cơ sở dữ liệu (MySQL) phải được đồng bộ thời gian chuẩn qua giao thức NTP (sai số $< 1.0$ giây) để đảm bảo thuật toán TOTP 30s và các mốc thời gian chốt sổ ($T-4\text{h}$, $T-2\text{h}$, $T_{end}-25\text{m}$) vận hành chính xác.
+1. **Hạ tầng Mạng & Đồng bộ Thời gian:** Máy chủ ứng dụng (Backend) và Cơ sở dữ liệu (MySQL) phải được đồng bộ thời gian chuẩn qua giao thức NTP (sai số $< 1.0$ giây) để đảm bảo thuật toán mã điểm danh 10s và các mốc thời gian chốt sổ ($T-4\text{h}$, $T-2\text{h}$, $T_{end}-25\text{m}$) vận hành chính xác.
 
 2. **Dịch vụ Gửi Email (SMTP Service):** Hệ thống giả định dịch vụ Mail Server trường hoặc dịch vụ SMTP bên ngoài (Mailgun/SendGrid/SES) có độ tin cậy cao, đảm bảo tỷ lệ chuyển phát email OTP và vé điện tử thành công $\ge 99\%$.
 
@@ -229,7 +229,7 @@ stateDiagram-v2
 | **NFR-PERF-03** | Hiệu năng Truy vấn & Tải trang | Kiểm tra xung đột phòng (`UC-ROOM-02`) $< 50\text{ms}$ nhờ Composite Index; truy vấn tìm kiếm sự kiện (`UC-DISC-01`) $< 150\text{ms}$; trang chi tiết sự kiện (`UC-DISC-02`) tải hoàn tất $\le 1.5$ giây; báo cáo vĩ mô toàn trường (`UC-REP-02`) $< 1.0$ giây nhờ bảng tổng hợp `thong_ke_su_kien_ngay`. | 
 | **NFR-SEC-01** | Xác thực, Quản lý Phiên & Phân tách Kiosk | Sử dụng Laravel Sanctum quản lý phiên làm việc dựa trên HTTP-Only Cookie kết hợp CSRF Protection Token. Mật khẩu được băm bằng Bcrypt (`cost = 12`). Áp dụng cơ chế **Single Active Session riêng cho vai trò `SinhVien`** (đăng nhập thiết bị mới hủy phiên cũ để chống gian lận điểm danh); các vai trò Quản trị/BTC cho phép đa phiên; màn hình Kiosk hội trường sử dụng mã cấp phiên độc lập (**Kiosk Session Token**), không bị ảnh hưởng khi BTC đăng nhập thiết bị khác. Áp dụng Rate Limiting tối đa 5 lần đăng nhập sai liên tiếp trong 1 phút. | 
 | **NFR-SEC-02** | Mật mã học & Toàn vẹn Dữ liệu (HMAC) | Chuỗi định danh vé cá nhân và mã định danh giấy chứng nhận số được ký bằng thuật toán HMAC-SHA256 sử dụng Application Secret Key độc lập: `Signature = HMAC_SHA256(Payload, SecretKey)`. Cả `Payload` ký vé cá nhân (`"{ma_ve_uuid}|{ma_tai_khoan}|{ma_su_kien}"`) và `Payload` ký giấy chứng nhận số (`"{ma_dang_ky}|{ma_tai_khoan}|{ma_su_kien}"`) đều được ghép bằng dấu phân cách `|` để triệt tiêu hoàn toàn nguy cơ trùng chuỗi giữa các mã số nguyên. Khi đối soát, hệ thống tính toán lại và so sánh an toàn theo thời gian hằng số bằng hàm `hash_equals()`. | 
-| **NFR-SEC-03** | Khung Chống Gian lận Điểm danh Đa tầng (Defense-in-Depth) | Kết hợp 2 tầng phòng ngự: (1) **Tầng Kỹ thuật vòng ngoài:** Mã Dynamic TOTP QR xoay vòng mỗi 30 giây (bù mạng tối đa 60s); kiểm tra Device Binding chặn 1 thiết bị quét điểm danh cho $\ge 2$ tài khoản khác nhau trong cùng sự kiện và gắn cờ `nghi_van_gian_lan = 1`; khóa mở cổng Check-out đến $T_{end} - 25\text{m}$ và tính $\Delta t$ chuẩn xác. (2) **Tầng Hiện trường vòng trong (Chốt chặn cốt lõi):** Nhân viên soát vé (Staff) trực tiếp tại bàn đón tiếp đối soát thẻ sinh viên vật lý của các trường hợp bị hệ thống cảnh báo nghi vấn. | 
+| **NFR-SEC-03** | Khung Chống Gian lận Điểm danh Đa tầng (Defense-in-Depth) | Kết hợp 2 tầng phòng ngự: (1) **Tầng Kỹ thuật vòng ngoài:** Mã Dynamic TOTP QR xoay vòng mỗi 10 giây (bù trễ tối đa 2 giây sau hạn mã; không nhận trọn chu kỳ trước); kiểm tra Device Binding chặn 1 thiết bị quét điểm danh cho $\ge 2$ tài khoản khác nhau trong cùng sự kiện và gắn cờ `nghi_van_gian_lan = 1`; khóa mở cổng Check-out đến $T_{end} - 25\text{m}$ và tính $\Delta t$ chuẩn xác. (2) **Tầng Hiện trường vòng trong (Chốt chặn cốt lõi):** Nhân viên soát vé (Staff) trực tiếp tại bàn đón tiếp đối soát thẻ sinh viên vật lý của các trường hợp bị hệ thống cảnh báo nghi vấn. |
 | **NFR-SEC-04** | Bảo vệ Dữ liệu Cá nhân (Nghị định 13/2023/NĐ-CP) | Biểu mẫu đăng ký tài khoản tích hợp điều khoản đồng thuận thu thập và xử lý dữ liệu cá nhân. Trang tra cứu xác thực Giấy chứng nhận công khai (`/verify-certificate/{hash}`) bắt buộc che mờ thông tin định danh: Họ tên dạng `Nguyễn V** A`, MSSV dạng `2252****`, không để lộ email hoặc số điện thoại. Hỗ trợ cờ thu hồi chứng nhận (`da_thu_hoi = 1`) khi phát hiện vi phạm. | 
 | **NFR-SEC-05** | An toàn & Phòng vệ Hệ sinh thái AI Agents | (1) **Organizer Copilot (`UC-AI-01`):** Trước khi gửi dữ liệu phản hồi sinh viên sang LLM, hệ thống thực hiện làm sạch văn bản (PII Sanitization) để loại bỏ tên riêng, số điện thoại, MSSV; áp dụng System Prompt Guardrails ngăn chặn tấn công Prompt Injection từ nội dung feedback. (2) **Admin BI Agent (`UC-AI-02`):** Kết nối CSDL thông qua tài khoản MySQL chuyên biệt chỉ có quyền `SELECT` duy nhất trên View `v_event_analytics`, giới hạn `LIMIT 50`, timeout 3.0 giây; kiểm tra Whitelist AST câu lệnh, tuyệt đối không gửi PII sang LLM. | 
 | **NFR-USAB-01** | Trải nghiệm Người dùng & Screen Wake Lock | Giao diện tối ưu hóa cho thao tác 1 tay trên điện thoại di động; trang hiển thị vé tích hợp Screen Wake Lock API ngăn điện thoại tự tắt màn hình khi sinh viên xếp hàng vào hội trường. | 
@@ -637,7 +637,9 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 1. Host A nhấn "Tạo sự kiện mới".
 
-2. Hệ thống hiển thị form soạn thảo gồm: Tên sự kiện, Chuyên đề (`ma_chuyen_de`), Ảnh bìa, Diễn giả (`dien_gia`), Mô tả chi tiết (`mo_ta`), Lộ trình chương trình (`lo_trinh`), Đối tượng tham gia; Ngày công bố (`ngay_cong_bo`), Thời gian bắt đầu/kết thúc, Phòng hội trường (`ma_phong`); Điều khoản cộng ĐRL (`Dieu3`, `Dieu4` hoặc `KhongCo`), Điểm ĐRL dự kiến (+3 đến +5) và Số giờ tình nguyện; Cấu hình slot; và Danh sách mời đơn vị đồng tổ chức.
+2. Hệ thống hiển thị form soạn thảo gồm: Tên sự kiện, Chuyên đề (`ma_chuyen_de`), Ảnh bìa, Diễn giả (`dien_gia`), Mô tả chi tiết (`mo_ta`), Lộ trình chương trình (`lo_trinh`), Đối tượng tham gia; Ngày công bố (`ngay_cong_bo`), Thời gian bắt đầu/kết thúc, Phòng hội trường (`ma_phong`); Nhóm cộng ĐRL (`Dieu3`, `Dieu4` hoặc `KhongCo`), Điểm ĐRL dự kiến (số nguyên từ 1 đến 5 khi có cộng ĐRL; KhongCo = 0) và Số giờ tình nguyện; Cấu hình slot; và Danh sách mời đơn vị đồng tổ chức. Mức 1–5 là giới hạn của bản CEH hiện tại, không phải khung chuẩn của mọi hoạt động UIT; điểm đề xuất đi qua quy trình phê duyệt sẵn có.
+
+   **Phạm vi giản lược CEH:** Giữ mã nội bộ `Dieu3/Dieu4/KhongCo`. Nhãn `Dieu3` chỉ Nhóm 3 của bảng điểm chi tiết (hoạt động chính trị, xã hội, văn hóa, văn nghệ, thể thao, phòng chống tệ nạn xã hội); `Dieu4` chỉ Nhóm 4 (ý thức công dân trong quan hệ cộng đồng). Đây không phải Điều 3/Điều 4 của quy chế: hai nhóm tương ứng Điều 6/Điều 7. Nguồn: [bảng điểm UIT](https://ctsv.uit.edu.vn/sites/default/files/202106/139_bang_drl_0904.pdf), [quy chế UIT](https://ctsv.uit.edu.vn/sites/default/files/202106/139_quy-che-danh-gia-ren-luyen-sv.pdf). Không tự chuyển nhóm hoặc suy lại mã lịch sử từ tên sự kiện. Đợt này không triển khai đầy đủ quy tắc tổng hợp ĐRL học kỳ UIT.
 
 3. Host A cấu hình sức chứa và slot:
 
@@ -773,6 +775,8 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 ### UC-DISC-02: Xem chi tiết sự kiện, Thẻ Meta OpenGraph & Điều hướng Nút bấm
 
+**D01 — Độ mới dữ liệu đã duyệt 05/12/2026:** Chi tiết tải lại mỗi15 giây khi tab hiển thị; ngay khi trở lại tab, mạng trở lại hoặc người dùng thử lại. Dừng polling khi tab ẩn, chỉ một request đang chạy cho mỗi chi tiết và bỏ response lỗi thời khi đổi sự kiện/tài khoản hoặc unmount. Trong ca kiểm soát API phản hồi không quá5 giây, thay đổi server xuất hiện trong tối đa20 giây. Deadline đã biết (T−2h, kết thúc sự kiện tự do, min(hạn Offer,T−2h)) đóng nút ngay khi về0 theo giờ server đồng bộ, không đợi polling. Cache chưa cập nhật có trạng thái rõ; precheck lỗi báo chưa xác minh được và cho thử lại, không dùng quyền cục bộ làm xác nhận. Giao dịch ghi vẫn tái kiểm tra. Chưa dùng SSE/WebSocket. Sự kiện kết thúc/hủy không quảng bá suất đăng ký hoặc mời đăng nhập đặt vé.
+
 * **Mã UC:** `UC-DISC-02`
 
 * **Tên UC:** Xem chi tiết sự kiện, Thẻ Meta OpenGraph & Điều hướng Nút bấm
@@ -821,15 +825,15 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
      * Nếu sự kiện giới hạn slot đã hết vé:
 
-       * Cách giờ sự kiện $\ge 2$ giờ: Nút bấm hiển thị "Tham gia danh sách chờ" (`UC-BOOK-02`).
+       * Cách giờ sự kiện $> 2$ giờ: Nút bấm hiển thị "Tham gia danh sách chờ" (`UC-BOOK-02`).
 
-       * Cách giờ sự kiện $< 2$ giờ: Nút bấm hiển thị "Hết vé (Đã đóng danh sách chờ)" (Disabled).
+       * Cách giờ sự kiện $\le 2$ giờ: Nút bấm hiển thị "Hết vé (Đã đóng danh sách chờ)" (Disabled).
 
      * Nếu sự kiện giới hạn slot còn vé:
 
-       * Cách giờ sự kiện $\ge 2$ giờ: Nút bấm hiển thị "Đăng ký tham gia ngay" (`UC-BOOK-01`).
+       * Cách giờ sự kiện $> 2$ giờ: Nút bấm hiển thị "Đăng ký tham gia ngay" (`UC-BOOK-01`).
 
-       * Cách giờ sự kiện $< 2$ giờ: Nút bấm hiển thị "Đã đóng đăng ký" (Disabled) vì đã qua mốc chốt danh sách $T - 2\text{h}$.
+       * Cách giờ sự kiện $\le 2$ giờ: Nút bấm hiển thị "Đã đóng đăng ký" (Disabled) vì đã qua mốc chốt danh sách $T - 2\text{h}$.
 
      * Nếu sự kiện mở tự do: Nút bấm hiển thị "Đăng ký tham gia ngay" (`UC-BOOK-01`).
 
@@ -885,7 +889,7 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 * **UC-BOOK-01.EX.1 (Chặn tuyệt đối do trùng lịch 2 sự kiện giới hạn slot):** Tại bước 4.d, nếu trùng giờ với sự kiện giới hạn slot khác, Hệ thống Rollback và thông báo rõ: *"Không thể đăng ký! Bạn đang giữ vé của sự kiện giới hạn slot \['Tên sự kiện'\] diễn ra trùng khung giờ. Để tránh chiếm chỗ ảo, vui lòng hủy vé sự kiện cũ (trước mốc T-4h) nếu muốn tham gia sự kiện này"*.
 
-* **UC-BOOK-01.EX.2 (Hết vé ngay thời điểm xác nhận):** Tại bước 4.e, nếu hết vé, Hệ thống Rollback và hiển thị nút "Tham gia danh sách chờ" (`UC-BOOK-02`) nếu còn $\ge 2$ giờ trước khi sự kiện bắt đầu.
+* **UC-BOOK-01.EX.2 (Hết vé ngay thời điểm xác nhận):** Tại bước 4.e, nếu hết vé, Hệ thống Rollback và hiển thị nút "Tham gia danh sách chờ" (`UC-BOOK-02`) nếu còn $> 2$ giờ trước khi sự kiện bắt đầu.
 
 * **UC-BOOK-01.EX.3 (Đã đóng đăng ký):** Nếu sự kiện giới hạn slot đã chạm mốc $T - 2\text{h}$ hoặc sự kiện không còn ở trạng thái cho phép đăng ký, Hệ thống Rollback và thông báo: *"Đã đóng đăng ký: danh sách tham dự được chốt từ 2 giờ trước khi sự kiện bắt đầu"* (`409 Conflict`).
 
@@ -947,6 +951,8 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 * **Hậu điều kiện:** Sinh viên bấm nhận vé $\rightarrow$ Cấp vé chính thức `DaDangKy`; hoặc hết hạn/từ chối $\rightarrow$ Chuyển tiếp người sau hoặc hoàn trả slot về vé công khai.
 
+**Quy tắc hạn nhận suất (đã thống nhất):** Hạn hiệu lực là min(hạn Offer, T−2h). BE chỉ nhận khi giờ máy chủ < hạn hiệu lực, sự kiện còn PUBLISHED và bản ghi còn OFFERED. Tại đúng hạn hoặc sau hạn phải từ chối ngay trong giao dịch, kể cả scheduler chưa chạy. Hạn NULL không hợp lệ. FE tắt nút khi đếm ngược về 0; tác vụ hết hạn dùng now >= hạn, xử lý hoàn trả/chuyển tiếp suất đúng một lần.
+
 #### Dòng sự kiện chính (Normal Course)
 
 1. Khi có slot trống tại thời điểm $\text{NOW()} < \text{thoi\_gian\_bat\_dau} - 2\text{ giờ}$:
@@ -985,7 +991,7 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
    * Kiểm tra bản ghi vẫn ở trạng thái `OFFERED` và **kiểm tra lại trùng lịch có khóa**: nếu sinh viên đã giữ vé của sự kiện giới hạn slot khác trùng giờ (ví dụ đặt thêm sau khi nhận Offer) $\rightarrow$ Từ chối việc nhận vé, chuyển bản ghi sang `SKIPPED_CONFLICT`, thông báo lý do và chuyển slot cho người kế tiếp (hoặc hoàn trả theo `AC.1`).
 
-   * Kiểm tra `NOW() <= han_chot_xac_nhan`. Nếu quá hạn $\rightarrow$ Rollback và báo hết hạn.
+   * Kiểm tra `NOW() < min(han_chot_xac_nhan, T−2h)` trước khi xét trùng lịch. Tại đúng hạn hoặc sau hạn, từ chối nhận vé, chuyển Offer sang EXPIRED và hoàn trả/chuyển tiếp suất đúng một lần; cập nhật này phải được commit kể cả response báo hết hạn.
 
    * Cập nhật waitlist: `trang_thai = 'ACCEPTED'`, `thoi_gian_phan_hoi = NOW()`.
 
@@ -997,7 +1003,7 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 #### Các dòng sự kiện khác (Alternative & Exception Courses)
 
-* **UC-BOOK-03.AC.1 (Quá hạn xác nhận - Tự động Chuyển tiếp):** Tác vụ nền `UC-SYS-01` (quét định kỳ mỗi 01 phút) phát hiện bản ghi `OFFERED` đã vượt quá `han_chot_xac_nhan` $\rightarrow$ Mở giao dịch chuyển bản ghi sang `EXPIRED` $\rightarrow$ Nếu hàng đợi còn người `WAITING` và thời gian đến mốc $T-2\text{h}$ từ 15 phút trở lên thì cấp quyền `OFFERED` cho người kế tiếp; nếu không còn ai ở `WAITING` thì cộng hoàn trả 01 đơn vị vào `so_ve_con_lai`; nếu vẫn còn người `WAITING` nhưng thời gian còn lại dưới 15 phút thì cộng 01 đơn vị vào bộ đếm suất đóng băng (`so_slot_dong_bang`) để chờ chốt sổ tại $T - 2\text{h}$.
+* **UC-BOOK-03.AC.1 (Quá hạn xác nhận - Tự động Chuyển tiếp):** Tác vụ nền `UC-SYS-01` (quét định kỳ mỗi 01 phút) phát hiện bản ghi `OFFERED` đã chạm hoặc vượt quá `han_chot_xac_nhan` $\rightarrow$ Mở giao dịch chuyển bản ghi sang `EXPIRED` $\rightarrow$ Nếu hàng đợi còn người `WAITING` và thời gian đến mốc $T-2\text{h}$ từ 15 phút trở lên thì cấp quyền `OFFERED` cho người kế tiếp; nếu không còn ai ở `WAITING` thì cộng hoàn trả 01 đơn vị vào `so_ve_con_lai`; nếu vẫn còn người `WAITING` nhưng thời gian còn lại dưới 15 phút thì cộng 01 đơn vị vào bộ đếm suất đóng băng (`so_slot_dong_bang`) để chờ chốt sổ tại $T - 2\text{h}$.
 
 * **UC-BOOK-03.AC.2 (Sinh viên chủ động từ chối nhận suất chờ):** Sinh viên nhấn "Tôi không tham gia nữa" $\rightarrow$ Hệ thống cập nhật trạng thái sang `DECLINED` và thực hiện quy trình chuyển tiếp hoặc đóng băng/hoàn trả suất trống tương tự luồng `AC.1`.
 
@@ -1093,19 +1099,21 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 * **Actor:** Ban tổ chức (Organizer), Quản trị viên (Admin)
 
-* **Mô tả:** Ban tổ chức mở giao diện Kiosk/Màn chiếu hội trường; hệ thống cấp mã **Kiosk Session Token độc lập** để trình chiếu liên tục không bị đá phiên; sinh Dynamic TOTP QR xoay vòng mỗi 30 giây; **cổng Check-in mở từ** $T - 30\text{ phút}$ **độc lập với cron chuyển trạng thái `HAPPENING`**; cổng Check-out bị khóa cứng cho đến $T_{end} - 25\text{m}$ (mở sớm bắt buộc gõ `CONFIRM` / `XÁC NHẬN`); **tự động mở cổng Check-out dự phòng khi chạm giờ kết thúc kế hoạch (**$T_{end}$**) nếu BTC quên mở**.
+* **Mô tả:** Ban tổ chức mở giao diện Kiosk/Màn chiếu hội trường; hệ thống cấp mã **Kiosk Session Token độc lập** để trình chiếu liên tục không bị đá phiên; sinh Dynamic TOTP QR xoay vòng mỗi 10 giây; **cổng Check-in mở từ** $T - 30\text{ phút}$ **độc lập với cron chuyển trạng thái `HAPPENING`**; cổng Check-out bị khóa cứng cho đến $T_{end} - 25\text{m}$ (mở sớm bắt buộc gõ `CONFIRM` / `XÁC NHẬN`); **tự động mở cổng Check-out dự phòng khi chạm giờ kết thúc kế hoạch (**$T_{end}$**) nếu BTC quên mở**.
 
 * **Tiền điều kiện:** Người dùng có vai trò `ToChuc` (thuộc đơn vị chủ trì của sự kiện) hoặc `Admin` đã đăng nhập; sự kiện ở trạng thái `PUBLISHED` hoặc `HAPPENING`; thời gian hiện tại từ $T - 30\text{ phút}$ trở đi đối với Check-in.
 
-* **Hậu điều kiện:** Màn hình Kiosk hiển thị mã Dynamic QR xoay vòng mỗi 30 giây; cờ `cong_check_in_mo` hoặc `cong_check_out_mo` được bật.
+* **Hậu điều kiện:** Màn hình Kiosk hiển thị mã Dynamic QR xoay vòng mỗi 10 giây; cờ `cong_check_in_mo` hoặc `cong_check_out_mo` được bật.
 
 #### Dòng sự kiện chính (Normal Course)
 
 1. Ban tổ chức chọn sự kiện và bấm "Mở màn hình Điểm danh Chiếu Hội trường".
 
-2. Hệ thống khởi tạo một bản ghi phiên trình chiếu độc lập trong bảng **`phien_kiosk`**, lưu mã băm phiên (`kiosk_token_hash` chuẩn SHA-256) và khóa bí mật sinh mã QR động (`totp_secret` chuẩn RFC 6238) gán riêng cho thiết bị chiếu của sự kiện. Cơ chế này bảo đảm khi các thành viên khác trong Ban tổ chức đăng nhập hoặc đăng xuất trên thiết bị cá nhân, màn hình Kiosk hội trường vẫn hoạt động liên tục. Phiên Kiosk chỉ có hiệu lực cho đúng sự kiện đó, tự động hết hạn tại mốc $\text{thoi\_gian\_ket\_thuc} + 15\text{ phút}$ (`thoi_gian_het_han`) và Ban tổ chức có thể thu hồi thủ công bất cứ lúc nào (`da_thu_hoi = 1`).
+2. Hệ thống khởi tạo một bản ghi phiên trình chiếu độc lập trong bảng **`phien_kiosk`**, lưu mã băm phiên (`kiosk_token_hash` chuẩn SHA-256) và khóa bí mật sinh mã QR động (`totp_secret` dùng làm khóa HMAC-SHA256) gán riêng cho thiết bị chiếu của sự kiện. Cơ chế này bảo đảm khi các thành viên khác trong Ban tổ chức đăng nhập hoặc đăng xuất trên thiết bị cá nhân, màn hình Kiosk hội trường vẫn hoạt động liên tục. Phiên Kiosk chỉ có hiệu lực cho đúng sự kiện đó, tự động hết hạn tại mốc $\text{thoi\_gian\_ket\_thuc} + 15\text{ phút}$ (`thoi_gian_het_han`) và Ban tổ chức có thể thu hồi thủ công bất cứ lúc nào (`da_thu_hoi = 1`).
 
 3. Ban tổ chức chọn chế độ cổng:
+
+   **Quy tắc chuyển pha một chiều (đã thống nhất):** Check-in và Check-out là hai giai đoạn loại trừ nhau. Mỗi lần mở Check-out thành công, hệ thống phải đồng thời đặt `cong_check_in_mo = 0` và `cong_check_out_mo = 1` trong cùng giao dịch, áp dụng cho cả mở thủ công, mở sớm có xác nhận và mở tự động dự phòng. Nếu xác nhận mở sớm bị hủy hoặc yêu cầu thất bại, trạng thái Check-in được giữ nguyên. Sau khi đã chuyển sang Check-out (cổng Check-out đang mở hoặc `thoi_gian_ket_thuc_thuc_te` đã được ghi nhận), không cho mở lại Check-in bằng thao tác vận hành thông thường, kể cả sau khi đóng cổng và khởi tạo lại phiên Kiosk; đồng thời từ chối mọi lượt Check-in mới qua cả Kiosk và Staff Scanner. Trường hợp cần cứu xét sử dụng `UC-OPS-04` có Audit Log. Giao diện hiển thị “Check-in đã kết thúc” và chỉ trình chiếu chế độ Check-out khi cổng ra đang mở.
 
    * **Chế độ 1: "Cổng vào (Check-in)"** — Khả dụng từ 30 phút trước `thoi_gian_bat_dau`. Hệ thống cập nhật `cong_check_in_mo = 1`. Lần mở đầu tiên được ghi nhận vào `thoi_gian_mo_cong_check_in` kèm Audit Log (`OPEN_CHECKIN_GATE`) làm căn cứ cho `UC-SYS-01` (Tác vụ 5).
 
@@ -1117,7 +1125,7 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
      * Nếu $\text{NOW()} \ge \text{thoi\_gian\_ket\_thuc}$: Bật `cong_check_out_mo = 1` bình thường, gán `thoi_gian_ket_thuc_thuc_te = thoi_gian_ket_thuc`.
 
-4. Màn hình Kiosk chuyển sang chế độ toàn màn hình (Full-screen), sinh mã TOTP động mỗi 30 giây kèm đồng hồ đếm ngược.
+4. Màn hình Kiosk chuyển sang chế độ toàn màn hình (Full-screen), sinh mã TOTP động mỗi 10 giây kèm đồng hồ đếm ngược.
 
 5. Cổng Check-out tự động duy trì mở tối đa đến mốc $\text{thoi\_gian\_ket\_thuc} + 15\text{ phút}$.
 
@@ -1203,11 +1211,11 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 1. Sinh viên mở ứng dụng và chọn "Quét mã điểm danh hội trường".
 
-2. Sinh viên quét mã Dynamic QR đang chiếu trên màn hình Kiosk.
+2. Sinh viên quét mã Dynamic QR đang chiếu trên màn hình Kiosk, hoặc nhập mã thay thế 8 ký tự chữ–số (bảng chữ cái `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, không có 0/O và 1/I), hiển thị dạng `K7MP-4XQ9`. Mã nhập tay đổi cùng QR mỗi 10 giây; chấp nhận chữ thường, dấu cách, dấu gạch; giữ nội dung đang gõ và báo nhập lại mã mới khi quá hạn. Đồng hồ đếm ngược phản ánh phần còn lại của chu kỳ chung, không cấp riêng 10 giây từ lúc bắt đầu nhập.
 
-3. Ứng dụng đọc mã `Token`, đính kèm mã định danh thiết bị độc lập (`device_id`) và gửi về Backend.
+3. QR chứa `CEH2K.{eventId}.{sessionId}.{IN|OUT}.{counter}.{signature}`, chữ ký HMAC-SHA256 dạng base64url 43 ký tự, counter = floor(Unix giây / 10); không chứa mã nhập tay hoặc khóa bí mật. Mã nhập tay là 40 bit đầu của HMAC-SHA256 với miền riêng `CEH2M`, cùng phạm vi sự kiện, phiên, chế độ và chu kỳ. Ứng dụng gửi duy nhất `qr_token` hoặc `manual_code`, đính kèm định danh thiết bị độc lập qua `X-Device-Id`. BE xác minh chữ ký/mã, đúng sự kiện, phiên còn hiệu lực và chế độ đang mở trước khi ghi điểm danh; mã Check-in không dùng được cho Check-out kể cả cùng chu kỳ.
 
-4. Hệ thống đối chiếu mã TOTP sinh viên quét được với khóa bí mật `totp_secret` của bất kỳ phiên trình chiếu nào đang còn hiệu lực (`da_thu_hoi = 0` và `thoi_gian_het_han > NOW()`) thuộc sự kiện đó trong bảng `phien_kiosk` (chấp nhận chu kỳ 30 giây hiện tại hoặc chu kỳ 30 giây liền trước để bù độ trễ mạng, tối đa 60 giây hiệu lực) và xác nhận cổng điểm danh tương ứng đang mở.
+4. Hệ thống đối chiếu mã TOTP sinh viên quét được với khóa bí mật `totp_secret` của bất kỳ phiên trình chiếu nào đang còn hiệu lực (`da_thu_hoi = 0` và `thoi_gian_het_han > NOW()`) thuộc sự kiện đó trong bảng `phien_kiosk` (chỉ nhận chu kỳ 10 giây hiện tại; nhận mã của chu kỳ liền trước khi thời gian máy chủ còn nhỏ hơn hạn mã cộng 2 giây; từ đúng mốc đó phải từ chối, không nhận mã tương lai) và xác nhận cổng điểm danh tương ứng đang mở.
 
 5. **Kiểm tra Chống quét chéo thiết bị (Device Binding Anti-Fraud):**
 
@@ -1247,9 +1255,11 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 * **UC-OPS-03.EX.3 (Chưa Check-in hoặc Quên Check-out):** Nếu chưa có `da_check_in == 1` mà quét Check-out $\rightarrow$ Từ chối. Nếu có Check-in nhưng quên Check-out trước khi cổng đóng $\rightarrow$ Giữ trạng thái `DaCheckIn`, `ti_le_drl = 0.00` (0 ĐRL).
 
-* **UC-OPS-03.EX.4 (Mã TOTP hết hạn hoặc cổng đã đóng):** Nếu mã TOTP quá 60 giây hoặc cổng tương ứng không còn mở, Hệ thống từ chối: *"Mã QR đã hết hiệu lực hoặc cổng điểm danh đã đóng. Vui lòng quét mã trực tiếp trên màn chiếu"*.
+* **UC-OPS-03.EX.4 (Mã TOTP hết hạn hoặc cổng đã đóng):** Nếu mã điểm danh đã hết chu kỳ 10 giây và hết 2 giây bù trễ hoặc cổng tương ứng không còn mở, Hệ thống từ chối: *"Mã QR đã hết hiệu lực hoặc cổng điểm danh đã đóng. Vui lòng quét mã trực tiếp trên màn chiếu"*.
 
 ### UC-OPS-04: Điều chỉnh Trạng thái Điểm danh Thủ công & Xử lý Nghi vấn Gian lận (Kèm Audit Log)
+
+**D06 — Deep-link quản trị đã duyệt 05/12/2026:** Hỗ trợ `/#/admin/participants?eventId=<id>`; URL là nguồn selection, reload/Back/Forward giữ đúng ngữ cảnh. ID sai/không tồn tại/không có quyền có trạng thái lỗi, không tự mở sự kiện khác. Cứu xét gọi mutation thật, lý do≥10 ký tự; chỉ báo thành công sau commit rồi tải lại nguồn thật. Lỗi giữ input, không sửa object như đã lưu. Xuất ĐRL chỉ khả dụng khi COMPLETED, có lý do chặn trước thao tác và không tự khóa chốt khi xuất.
 
 * **Mã UC:** `UC-OPS-04`
 
@@ -1297,6 +1307,8 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 ### UC-OPS-05: Phân công Nhân viên Soát vé theo Sự kiện (Event-scoped Staff)
 
+**D05 — Phạm vi vận hành đã duyệt 05/12/2026:** Host/Admin phân công/thu hồi; Co-host không mặc nhiên có quyền này. Khoa được xét theo quan hệ với từng sự kiện (Host/Co-host/reviewer), quyền duyệt không cấp quyền vận hành toàn khoa. Dropdown dùng nguồn thuộc quyền phân công (HOST), đầy đủ tìm kiếm/phân trang. Staff chỉ nhận bộ đếm đăng ký/IN/OUT và capability tối thiểu của sự kiện được phân công, không cấp participants/analytics/feedback có danh tính để lấy bộ đếm. API kiểm quyền mỗi request, kể cả scanner còn mở sau thu hồi; 403 phải dừng thao tác và giải thích quyền. Danh tính dùng họ tên/MSSV thật; không nội suy email/last active thiếu. Khoa có đường điều hướng bình thường đến lời mời Co-host.
+
 * **Mã UC:** `UC-OPS-05`
 
 * **Tên UC:** Phân công Nhân viên Soát vé theo Sự kiện
@@ -1329,6 +1341,12 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 ### UC-FEED-01: Khảo sát Đánh giá Chất lượng Sự kiện (Thời hạn 48h & Ân hạn)
 
+**D02/D03/D04 — Báo cáo chất lượng đã duyệt 05/12/2026:** Host, Co-host được xác nhận và Admin dùng tổng bài nộp hợp lệ từ API (`tong_so_phan_hoi`), ba tiêu chí Nội dung/Diễn giả/Tổ chức và góp ý có chữ riêng (tối đa20). Không lấy chiều dài mảng góp ý làm tổng; không dựng điểm/phân bố/tỷ lệ. Không có bài: điểm không áp dụng/null.
+
+Ngưỡng tối thiểu **5 bài nộp hợp lệ** là chính sách CEH, không phải quy định UIT. API áp dụng cùng ngưỡng cho Host/Co-host/Admin; dưới5 chỉ trả tổng, điểm null và góp ý rỗng. Không bypass qua vai trò/nguồn API báo cáo; nếu bổ sung nhóm con/filter thì từng nhóm hiển thị phải tự đạt ngưỡng. Báo cáo không trả định danh có thể nối người gửi, giờ gửi chính xác hoặc điểm gắn từng góp ý. Lọc email/điện thoại/mã số và danh tính người tham gia đã biết, giữ nguyên dữ liệu nguồn; không bảo đảm phát hiện mọi cách tự nhận diện trong văn bản hoặc ẩn danh tuyệt đối. Màn đối soát có quyền biết đã nộp/chưa nộp, tách khỏi nội dung từng câu trả lời.
+
+Báo cáo hiển thị hạn thường = kết thúc **kế hoạch**+48h, trạng thái cửa sổ thường và số người đủ điều kiện/chưa nộp/có grace còn hiệu lực trên **toàn bộ** danh sách do BE tính. Không dùng max mọi grace làm hạn chung; hạn cá nhân chỉ ở màn cá nhân/đối soát có quyền. Người đã nộp/không đủ điều kiện không giữ chốt. Loading/lỗi/rỗng/dưới ngưỡng được phân biệt. Chỉ hoàn tất khảo sát theo điều kiện ảnh hưởng kết quả; không bắt buộc đánh giá tích cực.
+
 * **Mã UC:** `UC-FEED-01`
 
 * **Tên UC:** Khảo sát Đánh giá Chất lượng Sự kiện (Thời hạn 48h & Ân hạn)
@@ -1340,6 +1358,8 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 * **Tiền điều kiện:** Sinh viên sở hữu vé đã hoàn tất điểm danh đầu ra (`DaCheckOut`) với tỷ lệ hưởng ĐRL hợp lệ (`ti_le_drl > 0.00`), sự kiện đã kết thúc (`COMPLETED`), và thời điểm hiện tại còn nằm trong thời hạn 48 giờ sau khi sự kiện kết thúc (hoặc trong thời hạn ân hạn cá nhân `han_an_han_feedback` nếu được Quản trị viên phê duyệt cứu xét).
 
 * **Hậu điều kiện:** Bản ghi đánh giá được lưu trong `danh_gia_feedback`, bật cờ `dang_ky.da_feedback = 1` và kích hoạt `du_dieu_kien_drl = 1`.
+
+**Quy tắc thời hạn và khóa (đã thống nhất):** Hạn hiệu lực cá nhân = max(kết thúc kế hoạch +48h, hạn ân hạn cá nhân nếu có). Chỉ nhận khi now < hạn hiệu lực; đúng hạn đã đóng. Nếu danh sách ĐRL đã khóa chốt, từ chối nhận feedback kể cả còn ân hạn. Chỉ Admin được cấp ân hạn sau khi hết 48h và danh sách đang mở; nếu đã chốt phải mở khóa có audit trước. Nộp feedback, cấp ân hạn và khóa chốt cùng khóa dòng sự kiện trước dòng vé, kiểm tra lại điều kiện bên trong giao dịch để không phát sinh thay đổi sau chốt hoặc feedback trùng.
 
 #### Dòng sự kiện chính (Normal Course)
 
@@ -1353,7 +1373,7 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
    * Sự kiện đã chuyển sang trạng thái kết thúc (`su_kien.trang_thai = 'COMPLETED'`).
 
-   * Thời điểm gửi đánh giá còn nằm trong thời hạn cho phép: Không vượt quá **48 giờ** kể từ thời điểm kết thúc kế hoạch của sự kiện (`su_kien.thoi_gian_ket_thuc + 48 giờ`), hoặc không vượt quá **mốc ân hạn phản hồi cá nhân** (`dang_ky.han_an_han_feedback`) nếu sinh viên được Quản trị viên phê duyệt cứu xét theo luồng `AC.1`.
+   * Thời điểm gửi đánh giá còn nằm trong thời hạn cho phép: Chưa chạm mốc **48 giờ** kể từ thời điểm kết thúc kế hoạch của sự kiện (`su_kien.thoi_gian_ket_thuc + 48 giờ`), hoặc chưa chạm **mốc ân hạn phản hồi cá nhân** (`dang_ky.han_an_han_feedback`) nếu sinh viên được Quản trị viên phê duyệt cứu xét theo luồng `AC.1`.
 
 3. Hệ thống hiển thị biểu mẫu khảo sát: Điểm nội dung (1–5 sao), Điểm diễn giả (1–5 sao), Điểm tổ chức (1–5 sao) và Ý kiến đóng góp tự do.
 
@@ -1367,7 +1387,7 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 * **UC-FEED-01.AC.1 (Admin Cứu xét Mở Ân hạn Feedback 24h):** Sau mốc 48 giờ, nếu sinh viên có khiếu nại chính đáng về điểm danh và được Quản trị viên (`Admin`) chấp thuận tại `UC-OPS-04`, Admin nhấn "Mở ân hạn Feedback" $\rightarrow$ Hệ thống thiết lập mốc ân hạn phản hồi cá nhân (`dang_ky.han_an_han_feedback`) có hiệu lực trong 24 giờ kể từ thời điểm phê duyệt, mở lại biểu mẫu khảo sát cho riêng tài khoản sinh viên đó để hoàn tất điều kiện nhận ĐRL. Thao tác được ghi Audit Log (`GRANT_FEEDBACK_GRACE`) kèm lý do.
 
-* **UC-FEED-01.EX.1 (Hết hạn 48 giờ):** Nếu thời điểm truy cập đã vượt quá thời hạn 48 giờ sau khi sự kiện kết thúc (và vượt quá mốc `han_an_han_feedback` nếu có), biểu mẫu khảo sát sẽ bị khóa kèm thông báo: *"Đã hết thời hạn làm khảo sát đánh giá sự kiện"*.
+* **UC-FEED-01.EX.1 (Hết hạn 48 giờ):** Nếu thời điểm truy cập đã chạm hoặc vượt quá thời hạn 48 giờ sau khi sự kiện kết thúc (và chạm hoặc vượt quá mốc `han_an_han_feedback` nếu có), biểu mẫu khảo sát sẽ bị khóa kèm thông báo: *"Đã hết thời hạn làm khảo sát đánh giá sự kiện"*.
 
 ### UC-CERT-01: Cấp Giấy chứng nhận số HMAC-SHA256, Che mờ PII & Thu hồi Chứng nhận
 
@@ -1423,9 +1443,11 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 * **Mô tả:** Ban tổ chức bấm "Khóa chốt Điểm Rèn Luyện"; hệ thống lọc qua View `v_danh_sach_drl` các sinh viên đạt `du_dieu_kien_drl == 1`, áp dụng tỷ lệ điểm cộng thực nhận theo $\Delta t$ (100% hoặc 50% ĐRL) và xuất file Excel chuẩn 100% biểu mẫu Phòng Công tác Sinh viên (CTSV).
 
-* **Tiền điều kiện:** Sự kiện ở trạng thái `COMPLETED`, đã qua 48 giờ nộp feedback, Ban tổ chức đã đăng nhập.
+* **Tiền điều kiện:** Sự kiện ở trạng thái `COMPLETED`, đã hết cửa sổ 48 giờ nộp feedback (now >= kết thúc kế hoạch +48h) và không còn sinh viên đủ điều kiện, chưa nộp feedback đang có ân hạn hiệu lực, Ban tổ chức đã đăng nhập.
 
 * **Hậu điều kiện:** Cờ `da_chot_drl = 1` được kích hoạt (khóa quyền sửa đổi của BTC), ghi Audit Log (`LOCK_DRL`), file Excel được tải về.
+
+**Quy tắc chốt và ân hạn (đã thống nhất):** Host hoặc Admin được chốt; chỉ Admin được mở khóa có lý do/audit. Còn sinh viên có vé DaCheckOut, đủ Check-in/Check-out, tỷ lệ ĐRL >0, chưa nộp và hạn ân hạn >now thì chặn chốt, trả số lượng và hạn muộn nhất để FE giải thích. Sinh viên đã nộp hoặc không đủ điều kiện không giữ việc chốt đến hết ân hạn. BE khóa sự kiện và tái kiểm tra trong giao dịch. Sau mở khóa cứu xét: điều chỉnh/cấp ân hạn → sinh viên hoàn tất hoặc hết hạn → chốt lại. FE lấy điều kiện chốt từ BE, có xác nhận cho cả organizer và Admin.
 
 #### Dòng sự kiện chính (Normal Course)
 
@@ -1435,7 +1457,7 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 3. Ban tổ chức kiểm tra lần cuối và nhấn "Khóa chốt & Xuất file ĐRL".
 
-4. Ban tổ chức xác nhận hộp thoại khóa vĩnh viễn.
+4. Ban tổ chức xác nhận hộp thoại khóa chốt: sau chốt không thể chỉnh sửa dữ liệu ảnh hưởng kết quả hoặc nhận thêm feedback; chỉ Admin được mở khóa kèm lý do và nhật ký kiểm toán.
 
 5. Hệ thống cập nhật `su_kien.da_chot_drl = 1`, `thoi_gian_chot_drl = NOW()`, ghi Audit Log (`hanh_dong = 'LOCK_DRL'`) và kết xuất file Excel (`.xlsx`) từ View `v_danh_sach_drl` gồm các cột chuẩn mẫu CTSV: `STT | MSSV | Họ và tên | Lớp sinh hoạt | Khoa | Tên sự kiện | Điều ĐRL | Điểm cộng thực nhận | Thời gian vào | Thời gian ra | Thời lượng (phút) | Ghi chú`.
 
@@ -1541,7 +1563,7 @@ Bảng dưới đây chuẩn hóa các Yêu cầu Chức năng (FR) làm cầu n
 
 1. **Tác vụ 1 — Quét Slot Waitlist Quá hạn (Chạy mỗi 1 phút):**
 
-   * Quét các bản ghi `hang_doi_waitlist` có `trang_thai = 'OFFERED'` và `NOW() > han_chot_xac_nhan`.
+   * Quét các bản ghi `hang_doi_waitlist` có `trang_thai = 'OFFERED'` và `NOW() >= han_chot_xac_nhan`.
 
    * Chuyển bản ghi sang `EXPIRED`, chuyển tiếp cho người sau nếu còn trước $T-2\text{h} \ge 15\text{ phút}$, hoặc đóng băng / hoàn trả slot theo đúng quy tắc tại `UC-BOOK-03.AC.1`.
 
@@ -1729,3 +1751,11 @@ Tài liệu Đặc tả Yêu cầu Hệ thống (SRS) phiên bản `3.1.2` đã 
 5. **Cấu trúc Tài liệu theo hướng IEEE 830 / ISO 29148:** Có phạm vi trong/ngoài hệ thống, giả định & phụ thuộc, giao diện bên ngoài, danh mục Yêu cầu Chức năng (FR-01 đến FR-32) ánh xạ một-một với RTM; giọng văn khẳng định tuyệt đối được hạ xuống mức kiểm chứng được và trạng thái tài liệu là dự thảo chờ phê duyệt chính thức.
 
 6. **Rà soát chéo & Hoàn thiện Micro-sync (v3.1.0 & v3.1.1):** Đồng bộ tuyệt đối giữa State Machine, Thứ tự khóa và Tác vụ nền `UC-SYS-01` (xử lý slot đóng băng, chuyển `WAITING -> CLOSED_WAITLIST` tại $T-2\text{h}$, hoàn trả toàn bộ slot tồn về `so_ve_con_lai` bảo toàn bất biến kế toán); khôi phục các luồng nghiệp vụ bị lược và chuẩn hóa toàn bộ thuật ngữ, mã UC xuyên suốt tài liệu.
+
+### Làm rõ kết quả và chứng nhận trong bản CEH hiện tại (04/12/2026)
+
+- Sau hủy khẩn cấp APPROVED/PUBLISHED, giữ sức chứa lịch sử. Với sự kiện hữu hạn: vé hiệu lực=0, OFFERED=0, so_slot_dong_bang=0, so_ve_con_lai=so_luong_toi_da. WAITING/OFFERED chuyển CANCELLED; sự kiện CANCELLED vẫn không cho đặt vé/vào chờ/nhận Offer. Sự kiện mở tự do giữ capacity/vé còn lại NULL và đóng băng0 theo schema.
+- Hủy hiệu lực cả DaDangKy/DaCheckIn/DaCheckOut, giữ timestamp và audit, không tạo No-show; vé đã tự hủy giữ nguyên lịch sử. Đóng cả hai cổng và thu hồi phiên Kiosk trong transaction hủy; gửi thông báo/email đầy đủ người bị ảnh hưởng.
+- Tỷ lệ tham dự thực tế khác tỷ lệ hưởng ĐRL 0/0.5/1. Ví dụ48/120phút =40% tham dự; hưởng50%, điểm đề xuất5 →2.5 khi đủ điều kiện còn lại. API, UI và PDF dùng công thức nguồn BE thống nhất; không áp lại ngưỡng60% lên tỷ lệ hưởng điểm.
+- Chứng nhận yêu cầu Check-in/Check-out đầy đủ, đã feedback, eligibility, ti_le_drl>0 trong miền0/0.5/1 và guard trạng thái/thu hồi. Không yêu cầu khóa chốt. Mở panel chỉ đọc; sinh viên bấm tải mới cấp/lấy lại idempotent cùngid/hash. PDF Unicode và QR thật dùng origin frontend cấu hình, đường công khai /verify-certificate/{hash} được chuyển tới hash router; HMAC không phải chữ ký số của cơ quan UIT.
+- Khảo sát gồm Nội dung/Diễn giả/Tổ chức (mỗi tiêu chí1–5) và ý kiến tự do. Giữ0; dữ liệu thiếu phải hiện chưa có/chưa đối soát. Không tự suy người/ngày duyệt, thời lượng hay điểm giả; kết quả CEH không đồng nghĩa điểm ĐRL học kỳ chính thức.

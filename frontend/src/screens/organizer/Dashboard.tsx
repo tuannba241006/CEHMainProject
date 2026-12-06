@@ -70,12 +70,7 @@ function getPresetRange(p: Preset): { from: Date; to: Date } | null {
   return null
 }
 
-function formatFeedbackDate(value?: string | null): string {
-  if (!value) return "Vừa gửi"
-  const d = parseCalendarDate(value)
-  if (!d) return "Vừa gửi"
-  return `${d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })} · ${d.toLocaleDateString("vi-VN")}`
-}
+
 
 function pickPreferredEvent(list: LiveEvent[]): LiveEvent | undefined {
   return (
@@ -284,7 +279,7 @@ export default function Dashboard({ onNavigate, onLogout }: Props) {
   ).length
 
   const hasSurvey = Boolean(
-    organizerAnalytics &&
+    organizerAnalytics?.du_nguong_hien_thi === true &&
       (organizerAnalytics.diem_noi_dung_tb != null ||
         organizerAnalytics.diem_dien_gia_tb != null ||
         organizerAnalytics.diem_to_chuc_tb != null),
@@ -293,7 +288,7 @@ export default function Dashboard({ onNavigate, onLogout }: Props) {
   const feedbackItems = organizerAnalytics?.phan_hoi_an_danh ?? []
   const visibleFeedback = showAllFeedback ? feedbackItems : feedbackItems.slice(0, 5)
   const totalFeedbackCount =
-    organizerAnalytics?.tong_so_phan_hoi ?? feedbackItems.length
+    organizerAnalytics?.tong_so_phan_hoi ?? 0
 
   const PRESETS: { v: Preset; l: string }[] = [
     { v: "all", l: "Tất cả" },
@@ -937,7 +932,7 @@ export default function Dashboard({ onNavigate, onLogout }: Props) {
                       <div>
                         <div className="flex items-center justify-between gap-2 mb-3">
                           <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
-                            Nhận xét ẩn danh từ người tham gia ({feedbackItems.length} góp ý mới nhất)
+                            Góp ý đã lọc thông tin cá nhân (hiển thị {feedbackItems.length}, tối đa 20)
                           </h3>
                         </div>
                         {visibleFeedback.length === 0 ? (
@@ -948,24 +943,13 @@ export default function Dashboard({ onNavigate, onLogout }: Props) {
                           <div className="space-y-3">
                             {visibleFeedback.map((fb, idx) => (
                               <div
-                                key={`${fb.thoi_gian_gui || idx}-${idx}`}
+                                key={idx}
                                 className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-2"
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-xs font-semibold text-slate-700">
-                                    Người tham gia ẩn danh · {formatFeedbackDate(fb.thoi_gian_gui)}
+                                    Góp ý đã lọc thông tin cá nhân
                                   </span>
-                                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
-                                    <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700">
-                                      Nội dung {fb.diem_noi_dung}/5
-                                    </span>
-                                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700">
-                                      Diễn giả {fb.diem_dien_gia}/5
-                                    </span>
-                                    <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-700">
-                                      Tổ chức {fb.diem_to_chuc}/5
-                                    </span>
-                                  </div>
                                 </div>
                                 <p className="text-sm text-slate-700 leading-relaxed">
                                   {fb.y_kien_dong_gop}
@@ -993,11 +977,11 @@ export default function Dashboard({ onNavigate, onLogout }: Props) {
                         <MessageSquareText className="w-6 h-6" />
                       </div>
                       <p className="font-semibold text-slate-700 text-sm">
-                        Chưa có dữ liệu khảo sát đánh giá
+                        {totalFeedbackCount > 0 ? `Đã nhận ${totalFeedbackCount} bài; chưa đủ ngưỡng 5 phản hồi hợp lệ` : "Chưa có dữ liệu khảo sát đánh giá"}
                       </p>
                       <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto leading-relaxed">
                         {selectedEventId
-                          ? `Sự kiện #${selectedEventId} chưa ghi nhận phản hồi khảo sát nào từ người tham gia. Điểm đánh giá chất lượng (nội dung, diễn giả, tổ chức) sẽ hiển thị tại đây ngay khi người tham dự gửi biểu mẫu đánh giá.`
+                          ? "Điểm và góp ý chỉ hiển thị khi đủ ngưỡng 5 bài nộp hợp lệ theo chính sách CEH. Không bảo đảm ẩn danh tuyệt đối."
                           : "Chưa có phản hồi khảo sát nào cho sự kiện đang chọn."}
                       </p>
                     </div>

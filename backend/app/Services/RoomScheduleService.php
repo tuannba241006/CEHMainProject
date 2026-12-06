@@ -108,6 +108,8 @@ class RoomScheduleService
      */
     public function checkAvailability(int $roomId, Carbon $start, Carbon $end, ?int $excludeEventId, $user): array
     {
+        $start = $start->copy()->setTimezone(config('app.timezone'));
+        $end = $end->copy()->setTimezone(config('app.timezone'));
         $room = PhongHoiTruong::findOrFail($roomId);
 
         // Step 1 — Check quyền exclude_event_id (nếu có)

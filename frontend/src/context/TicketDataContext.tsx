@@ -4,6 +4,8 @@ import {
   useState,
   useEffect,
   useCallback,
+  useMemo,
+  useRef,
   type ReactNode,
 } from "react"
 import {
@@ -24,6 +26,7 @@ import {
 } from "../api/services/attendance.service"
 import { getApiErrorMessage, isApiError, isAuthError } from "../api/errors"
 import { useEventData, type LiveEvent } from "./EventDataContext"
+import { isApiMode } from "../api/config"
 
 export type ManualOverrideInput = Omit<ManualOverridePayload, "ma_dang_ky"> & {
   ma_dang_ky?: number
@@ -97,9 +100,9 @@ export interface AttendanceRecord {
   studentName: string
   checkin: string
   checkout?: string
-  validMinutes: number
-  participationRatio: number
-  proposedPoints: number
+  validMinutes: number | null
+  participationRatio: number | null
+  proposedPoints: number | null
   officialPoints?: number
   certificateEligible: boolean
   status: ReconciliationStatus
@@ -271,7 +274,10 @@ const TicketDataContext = createContext<TicketDataContextType | null>(null)
 export function TicketDataProvider({ children }: { children: ReactNode }) {
   const { events, setEvents } = useEventData()
   const { authenticated, role, user } = useUser()
-  const [tickets, setTickets] = useState<Ticket[]>(TICKETS)
+  const actorScope = useMemo(() => ({}), [authenticated, role, user.ma_tai_khoan])
+  const activeActorScope = useRef<object | null>(actorScope)
+  const ticketRequest = useRef(0)
+  const [tickets, setTickets] = useState<Ticket[]>(isApiMode() ? [] : TICKETS)
   const [ticketsLoading, setTicketsLoading] = useState(false)
   const [ticketsError, setTicketsError] = useState<string | null>(null)
   const [waitlistEntries, setWaitlistEntries] = useState<WaitlistEntry[]>([])
@@ -280,7 +286,9 @@ export function TicketDataProvider({ children }: { children: ReactNode }) {
 
   const refreshTickets = useCallback(
     async (currentUser?: Partial<UserData> | null) => {
-      if (!authenticated || role !== "student") return
+      if (!authenticated || role !== "student" || activeActorScope.current !== actorScope) return
+      const request = ++ticketRequest.current
+      const isCurrent = () => activeActorScope.current === actorScope && request === ticketRequest.current
       setTicketsLoading(true)
       setTicketsError(null)
       try {
@@ -288,6 +296,7 @@ export function TicketDataProvider({ children }: { children: ReactNode }) {
           ticketsService.mine({ tab: "upcoming" }),
           ticketsService.mine({ tab: "history" }),
         ])
+        if (!isCurrent()) return
         const allData: ContractTicket[] = []
         if (upRes.status === "fulfilled" && upRes.value?.data && Array.isArray(upRes.value.data)) {
           allData.push(...upRes.value.data)
@@ -304,6 +313,7 @@ export function TicketDataProvider({ children }: { children: ReactNode }) {
             waitlistService.mine({ tab: "active", limit: 100 }),
             waitlistService.mine({ tab: "history", limit: 100 }),
           ])
+          if (!isCurrent()) return
           const rawWl: WaitlistEntry[] = []
           const seenIds = new Set<number>()
           for (const res of [activeWlRes, historyWlRes]) {
@@ -333,24 +343,29 @@ export function TicketDataProvider({ children }: { children: ReactNode }) {
           // Waitlist refresh non-fatal fallback
         }
       } catch (err) {
+        if (!isCurrent()) return
         if (isAuthError(err)) {
           return
         }
         setTicketsError(getApiErrorMessage(err))
       } finally {
-        setTicketsLoading(false)
+        if (isCurrent()) setTicketsLoading(false)
       }
     },
-    [authenticated, role, user],
+    [authenticated, role, user, actorScope],
   )
 
   useEffect(() => {
+    activeActorScope.current = actorScope
+    ticketRequest.current++
     setTicketsError(null)
-    if (!authenticated) {
+    setTicketsLoading(false)
+    if (isApiMode() || !authenticated) {
       setTickets([])
       setWaitlistEntries([])
     }
-  }, [authenticated, role])
+    return () => { ticketRequest.current++; activeActorScope.current = null }
+  }, [actorScope, authenticated])
 
   useEffect(() => {
     if (authenticated && role === "student") {

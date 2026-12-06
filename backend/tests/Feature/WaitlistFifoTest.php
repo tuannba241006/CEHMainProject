@@ -10,11 +10,13 @@ use App\Models\PhongHoiTruong;
 use App\Models\SuKien;
 use App\Models\User;
 use App\Services\CryptoService;
+use App\Services\EventSmartActionService;
 use App\Services\WaitlistService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class WaitlistFifoTest extends TestCase
@@ -358,7 +360,7 @@ class WaitlistFifoTest extends TestCase
      * Course: Offered entry with deadline at T-2h is claimed at exact T-2h while holding an overlapping ticket.
      * Expected: 409 OFFER_SKIPPED_CONFLICT, entry becomes SKIPPED_CONFLICT, and the released slot is returned to so_ve_con_lai without leaking capacity.
      */
-    public function test_conflict_at_claim_on_exact_cutoff_returns_slot_to_inventory(): void
+    public function test_claim_at_exact_cutoff_expires_before_checking_schedule_conflict(): void
     {
         $student = $this->createStudent();
         $waitingStudent = $this->createStudent();
@@ -380,12 +382,67 @@ class WaitlistFifoTest extends TestCase
 
         $this->actingAs($student)->postJson("/api/v1/waitlist/{$offered->id}/claim")
             ->assertStatus(409)
-            ->assertJsonPath('error', 'OFFER_SKIPPED_CONFLICT');
+            ->assertJsonPath('error', 'OFFER_EXPIRED');
 
-        $this->assertSame('SKIPPED_CONFLICT', $offered->fresh()->trang_thai);
+        $this->assertSame('EXPIRED', $offered->fresh()->trang_thai);
         $this->assertSame('WAITING', $waiting->fresh()->trang_thai);
         $this->assertSame(1, $event->fresh()->so_ve_con_lai);
         $this->assertSlotInvariant($event);
+    }
+
+    #[DataProvider('claimBoundaries')]
+    public function test_claim_uses_exclusive_offer_deadline_and_hard_cutoff(int $cutoffSeconds, int $deadlineSeconds, int $status): void
+    {
+        $student = $this->createStudent();
+        $event = $this->createEvent([
+            'thoi_gian_bat_dau' => now()->addHours(2)->addSeconds($cutoffSeconds),
+            'thoi_gian_ket_thuc' => now()->addHours(4),
+            'so_luong_toi_da' => 1, 'so_ve_con_lai' => 0,
+        ]);
+        $entry = $this->createEntry($student, $event, 'OFFERED', now()->addSeconds($deadlineSeconds));
+        $this->actingAs($student)->postJson("/api/v1/waitlist/{$entry->id}/claim")->assertStatus($status);
+        $this->assertSame($status === 200 ? 'ACCEPTED' : 'EXPIRED', $entry->fresh()->trang_thai);
+        $this->assertSlotInvariant($event);
+    }
+
+    public static function claimBoundaries(): array
+    {
+        return [
+            'before both' => [1, 1, 200], 'exact both' => [0, 0, 409], 'after both' => [-1, -1, 409],
+            'cutoff overrides later deadline' => [0, 60, 409], 'after cutoff with future deadline' => [-1, 60, 409],
+            'exact offer before cutoff' => [60, 0, 409], 'expired offer before cutoff' => [60, -1, 409],
+        ];
+    }
+
+    public function test_cutoff_rejects_booking_join_and_smart_action_without_waiting_for_scheduler(): void
+    {
+        $student = $this->createStudent();
+        $event = $this->createEvent(['thoi_gian_bat_dau' => now()->addHours(2)]);
+        $this->actingAs($student)->postJson("/api/v1/events/{$event->getKey()}/book")->assertConflict();
+        $this->actingAs($student)->postJson("/api/v1/events/{$event->getKey()}/waitlist")->assertConflict();
+        $action = app(EventSmartActionService::class)->decide($event, $student, null, null);
+        $this->assertFalse($action['cho_phep_bam']);
+    }
+
+    public function test_claim_and_scheduler_both_orders_preserve_capacity_at_cutoff(): void
+    {
+        foreach ([false, true] as $jobFirst) {
+            $student = $this->createStudent();
+            $event = $this->createEvent([
+                'thoi_gian_bat_dau' => now()->addHours(2), 'so_luong_toi_da' => 1, 'so_ve_con_lai' => 0,
+            ]);
+            $entry = $this->createEntry($student, $event, 'OFFERED', now());
+            $service = app(WaitlistService::class);
+            if ($jobFirst) {
+                $service->reconcileCutoff(now());
+            }
+            $this->actingAs($student)->postJson("/api/v1/waitlist/{$entry->id}/claim")->assertConflict();
+            $service->reconcileCutoff(now());
+            $service->reconcileCutoff(now());
+            $this->assertSame('EXPIRED', $entry->fresh()->trang_thai);
+            $this->assertSame(1, (int) $event->fresh()->so_ve_con_lai);
+            $this->assertSlotInvariant($event);
+        }
     }
 
     protected function createStudent(): User

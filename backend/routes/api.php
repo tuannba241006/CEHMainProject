@@ -264,6 +264,7 @@ $waitlistRoutes = function () {
 $attendanceRoutes = function () {
     Route::middleware(['auth:sanctum,web', 'role:ToChuc,Admin', 'password.changed'])->group(function () {
         Route::post('/events/{id}/kiosk/start', [KioskSessionController::class, 'startKiosk'])->whereNumber('id');
+        Route::get('/events/{id}/kiosk/status', [KioskSessionController::class, 'status'])->whereNumber('id');
         Route::post('/events/{id}/kiosk/open-checkin', [KioskSessionController::class, 'openCheckIn'])->whereNumber('id');
         Route::post('/events/{id}/kiosk/open-checkout', [KioskSessionController::class, 'openCheckOut'])->whereNumber('id');
         Route::post('/events/{id}/kiosk/close-gates', [KioskSessionController::class, 'closeGates'])->whereNumber('id');
@@ -276,6 +277,7 @@ $attendanceRoutes = function () {
     Route::get('/kiosk/totp-stream', [KioskSessionController::class, 'totpStream']);
     Route::middleware(['auth:sanctum,web', 'role:SinhVien,ToChuc,Admin', 'password.changed'])->group(function () {
         Route::get('/staff/my-events', [StaffAttendanceController::class, 'myStaffEvents']);
+        Route::get('/staff/events/{id}/summary', [StaffAttendanceController::class, 'eventSummary'])->whereNumber('id');
         Route::post('/attendance/staff-scan', [StaffAttendanceController::class, 'staffScan']);
     });
     Route::middleware(['auth:sanctum,web', 'role:SinhVien', 'password.changed', 'throttle:10,1,attendance:'])->group(function () {

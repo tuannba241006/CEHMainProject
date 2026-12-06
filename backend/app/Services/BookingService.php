@@ -79,7 +79,7 @@ class BookingService
             $now = now();
             $hasActiveOffer = $activeWaitlist
                 && $activeWaitlist->trang_thai === 'OFFERED'
-                && (! $activeWaitlist->han_chot_xac_nhan || $now->lte($activeWaitlist->han_chot_xac_nhan));
+                && $activeWaitlist->han_chot_xac_nhan && $now->lt($activeWaitlist->han_chot_xac_nhan);
 
             // 7. Deduct ticket inventory for limited-slot events unless consuming an active OFFERED hold
             if ($hasActiveOffer) {

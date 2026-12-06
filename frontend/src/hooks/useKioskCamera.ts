@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { BrowserQRCodeReader, type IScannerControls } from "@zxing/browser"
 
-export const kioskQrPattern = /^CEH1K\.([1-9][0-9]*)\.([0-9]{6})$/
+import { kioskQrPattern } from "../lib/kioskCode"
 
 type CameraState = "idle" | "requesting" | "active" | "denied" | "unavailable"
 

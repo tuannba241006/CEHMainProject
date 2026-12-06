@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\BusinessException;
+use App\Models\DangKy;
 use App\Models\NhatKyKiemDuyet;
 use App\Models\SuKien;
 use App\Models\User;
@@ -16,6 +17,28 @@ class DrlService
         protected DrlExportService $exportService
     ) {}
 
+    public function lockStatus(SuKien $event): array
+    {
+        $now = now();
+        $cutoff = $event->thoi_gian_ket_thuc->copy()->addHours(48);
+        $pending = DangKy::where('ma_su_kien', $event->getKey())
+            ->where('trang_thai', 'DaCheckOut')->where('da_check_in', true)->where('da_check_out', true)
+            ->where('ti_le_drl', '>', 0)->where('da_feedback', false)
+            ->where('han_an_han_feedback', '>', $now);
+        $count = (clone $pending)->count();
+        $latest = $pending->max('han_an_han_feedback');
+        $reason = $event->da_chot_drl ? 'Danh sách ĐRL đã khóa chốt.'
+            : ($event->trang_thai !== 'COMPLETED' ? 'Chỉ được chốt sau khi sự kiện đã kết thúc.'
+                : ($now->lt($cutoff) ? 'Chưa hết thời hạn khảo sát 48 giờ.'
+                    : ($count > 0 ? "Còn {$count} sinh viên chưa nộp khảo sát đang trong thời gian ân hạn." : null)));
+
+        return [
+            'can_lock' => $reason === null, 'reason' => $reason,
+            'pending_feedback_count' => $count, 'feedback_deadline' => $cutoff->toIso8601String(),
+            'latest_grace_deadline' => $latest ? Carbon::parse($latest)->toIso8601String() : null,
+        ];
+    }
+
     /**
      * Lấy danh sách Điểm Rèn Luyện tổng hợp của sự kiện qua View v_danh_sach_drl (UC-DRL-01).
      */
@@ -28,10 +51,29 @@ class DrlService
 
         $this->authorizeHostOrAdmin($user, $event, 'xem danh sách ĐRL');
 
-        return DB::table('v_danh_sach_drl')
+        $paginator = DB::table('v_danh_sach_drl')
             ->where('ma_su_kien', $eventId)
             ->orderBy('stt')
             ->paginate($limit, ['*'], 'page', $page);
+
+        $tickets = DangKy::with(['suKien', 'chungNhan', 'taiKhoan'])
+            ->where('ma_su_kien', $eventId)->whereHas('taiKhoan', fn ($q) => $q->whereIn('mssv', $paginator->getCollection()->pluck('mssv')))
+            ->get()->keyBy(fn (DangKy $ticket) => $ticket->taiKhoan->mssv);
+        $paginator->getCollection()->transform(function ($row) use ($tickets, $event) {
+            $ticket = $tickets->get($row->mssv);
+            $result = $ticket?->participationResult();
+            $row->ma_dang_ky = $ticket?->getKey();
+            $row->ty_le_tham_du_pct = $result['ty_le_tham_du_pct'] ?? null;
+            $row->thoi_luong_tham_du_phut = $result['thoi_luong_tham_du_phut'] ?? null;
+            $row->ti_le_drl = $ticket?->ti_le_drl === null ? null : (float) $ticket->ti_le_drl;
+            $row->diem_cong_thuc_nhan = $result['diem_cong_thuc_nhan'] ?? null;
+            $row->co_the_nhan_chung_nhan = $ticket?->canReceiveCertificate() ?? false;
+            $row->da_chot_drl = (bool) $event->da_chot_drl;
+
+            return $row;
+        });
+
+        return $paginator;
     }
 
     /**
@@ -78,6 +120,11 @@ class DrlService
                     null,
                     409
                 );
+            }
+
+            $status = $this->lockStatus($lockedEvent);
+            if ($status['pending_feedback_count'] > 0) {
+                throw new BusinessException('FEEDBACK_GRACE_ACTIVE', $status['reason'], $status, 409);
             }
 
             $now = now();

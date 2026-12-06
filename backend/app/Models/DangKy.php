@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\AttendanceScoringService;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -58,5 +59,34 @@ class DangKy extends Model
     public function chungNhan(): HasOne
     {
         return $this->hasOne(ChungNhan::class, 'ma_dang_ky', 'ma_dang_ky');
+    }
+
+    public function canReceiveCertificate(): bool
+    {
+        return $this->isEligibleForBenefits() && ! $this->chungNhan?->da_thu_hoi;
+    }
+
+    public function isEligibleForBenefits(): bool
+    {
+        return $this->suKien?->trang_thai === 'COMPLETED'
+            && $this->trang_thai === 'DaCheckOut'
+            && $this->da_check_in && $this->da_check_out && $this->da_feedback
+            && $this->du_dieu_kien_drl
+            && in_array((float) $this->ti_le_drl, [0.5, 1.0], true);
+    }
+
+    /** @return array{thoi_luong_tham_du_phut: ?int, ty_le_tham_du_pct: ?float, diem_cong_thuc_nhan: ?float} */
+    public function participationResult(): array
+    {
+        $score = $this->suKien && $this->thoi_gian_check_in && $this->thoi_gian_check_out
+            ? app(AttendanceScoringService::class)->scoreWithAttendancePercentage($this->suKien, $this, $this->thoi_gian_check_out)
+            : null;
+
+        return [
+            'thoi_luong_tham_du_phut' => $score['thoi_luong_tham_du_phut'] ?? null,
+            'ty_le_tham_du_pct' => isset($score['ty_le_tham_du_pct']) ? round($score['ty_le_tham_du_pct'], 2) : null,
+            'diem_cong_thuc_nhan' => $score === null || $this->ti_le_drl === null || $this->suKien?->diem_drl_du_kien === null ? null
+                : ($this->isEligibleForBenefits() ? round((float) $this->ti_le_drl * $this->suKien->diem_drl_du_kien, 2) : 0.0),
+        ];
     }
 }

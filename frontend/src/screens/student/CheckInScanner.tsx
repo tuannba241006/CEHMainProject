@@ -1,3 +1,4 @@
+import { kioskQrPattern, normalizeManualCode, manualCodePattern } from "../../lib/kioskCode"
 import { useState, useEffect, useRef } from "react"
 import { useApp } from "../../context/AppContext"
 import { useUser } from "../../context/UserContext"
@@ -5,7 +6,7 @@ import { attendanceService } from "../../api/services/attendance.service"
 import { ticketsService } from "../../api/services/tickets.service"
 import { getApiErrorMessage, isAuthError } from "../../api/errors"
 import type { Ticket } from "../../data/contract"
-import { kioskQrPattern, useKioskCamera } from "../../hooks/useKioskCamera"
+import { useKioskCamera } from "../../hooks/useKioskCamera"
 import { MapPin, LogIn, LogOut, AlertTriangle, Check } from "lucide-react"
 
 type ScanMode = "checkin" | "checkout"
@@ -133,9 +134,9 @@ export default function CheckInScanner({ onNavigate }: Props) {
     const input = rawCode.trim()
     const qr = kioskQrPattern.exec(input)
     const eventId = qr?.[1] ?? selectedEventId
-    const code = qr?.[2] ?? input
-    if (!/^[0-9]{6}$/.test(code) || !eventId) {
-      setError("Vui lòng chọn sự kiện và nhập mã Kiosk gồm 6 chữ số hoặc quét mã QR Kiosk.")
+    const code = normalizeManualCode(input)
+    if ((!qr && !manualCodePattern.test(code)) || !eventId) {
+      setError("Vui lòng chọn sự kiện và nhập mã Kiosk gồm 8 ký tự chữ–số hoặc quét mã QR Kiosk.")
       return
     }
 
@@ -152,8 +153,7 @@ export default function CheckInScanner({ onNavigate }: Props) {
     try {
       const payload = {
         ma_su_kien: Number(eventId),
-        totp_code: code,
-        dynamic_totp_code: code,
+        ...(qr ? { qr_token: input } : { manual_code: code }),
       }
       if (mode === "checkin") {
         const { data, message } = await attendanceService.selfCheckin(payload, deviceId)
@@ -249,7 +249,7 @@ export default function CheckInScanner({ onNavigate }: Props) {
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 mt-1">
               Sinh viên tự hướng camera điện thoại về màn chiếu hội trường để
-              quét mã QR xoay vòng 30 giây tự động Check-in & Check-out. (Nếu
+              quét mã QR xoay vòng 10 giây tự động Check-in & Check-out. (Nếu
               tại cửa có CTV điểm danh, bạn có thể vào mục <b>"Vé của tôi"</b>{" "}
               để giơ mã QR vé cho CTV quét).
             </p>
@@ -296,7 +296,7 @@ export default function CheckInScanner({ onNavigate }: Props) {
             {selectedEvent && (
               <p className="text-[11px] text-slate-500 mt-1.5 flex items-center gap-1.5">
                 <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>{selectedEvent.room} · {selectedEvent.location}</span>
+                <span>{selectedEvent.room} · {selectedEvent.location === "CoSo1" ? "Cơ sở 1" : selectedEvent.location === "CoSo2" ? "Cơ sở 2" : selectedEvent.location}</span>
               </p>
             )}
           </div>
@@ -420,7 +420,7 @@ export default function CheckInScanner({ onNavigate }: Props) {
                   <p className="font-bold">Không thể truy cập máy ảnh</p>
                   <p className="text-slate-400">
                     Vui lòng cấp quyền camera trong cài đặt trình duyệt, hoặc
-                    nhập mã TOTP 6 số thủ công bên dưới.
+                    nhập mã 8 ký tự thủ công bên dưới.
                   </p>
                 </div>
               )}
@@ -445,7 +445,7 @@ export default function CheckInScanner({ onNavigate }: Props) {
               <div className="mt-4 pt-4 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
                 <span>Demo mô phỏng nhanh:</span>
                 <button
-                  onClick={() => processCode("482913")}
+                  onClick={() => processCode("K7MP4XQ9")}
                   disabled={loading || cameraState === "requesting"}
                   className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-cyan-300 font-semibold cursor-pointer transition-colors"
                 >
@@ -455,29 +455,31 @@ export default function CheckInScanner({ onNavigate }: Props) {
             )}
           </div>
 
-          {/* Manual TOTP 6-digit Fallback Input */}
+          {/* Manual 8-character Fallback Input */}
           <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs">
             <h3 className="font-display font-bold text-sm text-slate-900 mb-1">
-              Nhập mã số Kiosk thủ công (Fallback)
+              Nhập mã Kiosk thủ công
             </h3>
             <p className="text-xs text-slate-500 mb-4">
-              Nếu điện thoại không quét được QR trên màn chiếu, hãy nhập chuỗi 6
-              chữ số hiển thị dưới mã QR Kiosk.
+              Nếu điện thoại không quét được QR trên màn chiếu, hãy nhập mã 8 ký tự chữ–số dưới QR. Mã đổi mỗi 10 giây; nếu sắp hết giờ, hãy chờ mã mới rồi nhập.
             </p>
             <div className="flex gap-2">
               <input
                 type="text"
-                maxLength={6}
+                aria-label="Mã nhập tay"
+                autoCapitalize="characters"
+                autoComplete="off"
+                spellCheck={false}
                 value={manualCode}
                 onChange={(e) =>
-                  setManualCode(e.target.value.replace(/\D/g, ""))
+                  setManualCode(e.target.value.toUpperCase())
                 }
-                placeholder="VD: 482913"
-                className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 font-mono font-bold text-base tracking-widest text-slate-900 outline-none focus:border-indigo-600"
+                placeholder="K7MP-4XQ9"
+                className="min-w-0 flex-1 px-4 py-2.5 rounded-xl border border-slate-200 font-mono font-bold text-base tracking-widest text-slate-900 outline-none focus:border-indigo-600"
               />
               <button
                 onClick={() => processCode(manualCode)}
-                disabled={loading || walletLoading || cameraState === "requesting" || manualCode.length < 6}
+                disabled={loading || walletLoading || cameraState === "requesting" || !manualCodePattern.test(normalizeManualCode(manualCode))}
                 className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white font-semibold text-xs hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
               >
                 {loading ? "Đang xác thực..." : "Xác nhận"}
@@ -584,8 +586,8 @@ export default function CheckInScanner({ onNavigate }: Props) {
                   viên trong suốt sự kiện.
                 </li>
                 <li>
-                  Mã QR Kiosk xoay vòng mỗi 30 giây để chống hành vi chụp ảnh
-                  gửi ra ngoài.
+                  Mã QR và mã nhập tay đổi mỗi 10 giây, giúp giảm thời gian
+                  sử dụng lại mã đã chia sẻ.
                 </li>
                 <li>
                   Cổng Check-out chỉ mở trước giờ kết thúc sự kiện 25 phút.

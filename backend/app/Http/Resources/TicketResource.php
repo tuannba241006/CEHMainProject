@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Services\FeedbackService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -29,8 +30,8 @@ class TicketResource extends JsonResource
                 : $hanFeedback;
         }
 
-        $coTheFeedback = (bool) ($this->da_check_out && ! $this->da_feedback);
-        $coTheNhanChungNhan = (bool) ($this->du_dieu_kien_drl && (float) $this->ti_le_drl >= 0.5);
+        $coTheFeedback = $suKien && app(FeedbackService::class)->canSubmit($suKien, $this->resource);
+        $coTheNhanChungNhan = $this->resource->canReceiveCertificate();
 
         $payloadQr = sprintf(
             'CEH1.%s.%d.%d.%s',
@@ -41,6 +42,7 @@ class TicketResource extends JsonResource
         );
 
         return [
+            ...$this->resource->participationResult(),
             'ma_dang_ky' => (int) $this->ma_dang_ky,
             'ma_ve_uuid' => (string) $this->ma_ve_uuid,
             'ma_su_kien' => (int) $this->ma_su_kien,
@@ -58,14 +60,15 @@ class TicketResource extends JsonResource
             'ly_do_huy' => $this->ly_do_huy,
             'han_chot_huy' => $hanChotHuy?->setTimezone('+07:00')->toIso8601String(),
             'cho_phep_huy' => (bool) $choPhepHuy,
-            'ti_le_drl' => (float) $this->ti_le_drl,
-            'diem_drl_du_kien' => (int) ($suKien?->diem_drl_du_kien ?? 0),
+            'ti_le_drl' => $this->ti_le_drl === null ? null : (float) $this->ti_le_drl,
+            'diem_drl_du_kien' => $suKien?->diem_drl_du_kien === null ? null : (int) $suKien->diem_drl_du_kien,
             'da_feedback' => (bool) $this->da_feedback,
             'han_feedback' => $hanFeedback?->setTimezone('+07:00')->toIso8601String(),
             'han_an_han_feedback' => $this->han_an_han_feedback ? Carbon::parse($this->han_an_han_feedback)->setTimezone('+07:00')->toIso8601String() : null,
-            'co_the_feedback' => $coTheFeedback,
+            'co_the_feedback' => (bool) $coTheFeedback,
+            'da_chot_drl' => (bool) $suKien?->da_chot_drl,
             'du_dieu_kien_drl' => (bool) $this->du_dieu_kien_drl,
-            'ma_chung_nhan' => $this->chungNhan?->ma_chung_nhan ? (int) $this->chungNhan->ma_chung_nhan : null,
+            'ma_chung_nhan' => $this->chungNhan?->getKey(),
             'co_the_nhan_chung_nhan' => $coTheNhanChungNhan,
             'vi_pham_no_show' => (bool) $this->vi_pham_no_show,
             'nghi_van_gian_lan' => (bool) $this->nghi_van_gian_lan,

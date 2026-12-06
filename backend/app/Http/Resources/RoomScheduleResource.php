@@ -17,7 +17,7 @@ class RoomScheduleResource extends JsonResource
         // 1. Bookings
         $bookings = $this['bookings'] ?? [];
         foreach ($bookings as $b) {
-            $loaiKhoang = ($b['trang_thai'] ?? '') === 'Pending' ? 'PENDING_HOLD' : 'CONFIRMED';
+            $loaiKhoang = ($b['trang_thai'] ?? '') === 'PENDING' ? 'PENDING_HOLD' : 'CONFIRMED';
             $blocks->push([
                 'loai_khoang' => $loaiKhoang,
                 'ma_su_kien' => isset($b['ma_su_kien']) ? (int) $b['ma_su_kien'] : null,
