@@ -171,7 +171,8 @@ export default function ApprovalWorkspace({
 
   const numericSelectedId = useMemo(() => {
     if (!selectedId) return null
-    const parsed = Number(selectedId.replace(/\D/g, ""))
+    const match = /^(?:HS-)?([1-9]\d*)$/.exec(selectedId)
+    const parsed = match ? Number(match[1]) : NaN
     return Number.isFinite(parsed) && parsed > 0 ? parsed : null
   }, [selectedId])
 
@@ -571,7 +572,7 @@ function ApprovalList({
                     </td>
                     <td className="px-4 py-4">
                       <button
-                        onClick={() => onSelect(item.id)}
+                        onClick={() => onSelect(isApiMode() ? item.eventId : item.id)}
                         className="px-3 py-2 rounded-xl bg-indigo-light text-indigo text-xs font-semibold whitespace-nowrap"
                       >
                         Xem hồ sơ
@@ -614,7 +615,7 @@ function ApprovalList({
                   </p>
                 </div>
                 <button
-                  onClick={() => onSelect(item.id)}
+                  onClick={() => onSelect(isApiMode() ? item.eventId : item.id)}
                   className="w-full py-2.5 rounded-xl bg-indigo text-white text-sm font-semibold"
                 >
                   Xem hồ sơ
