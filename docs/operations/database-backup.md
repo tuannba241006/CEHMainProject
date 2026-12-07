@@ -27,6 +27,26 @@ Configure repository variables `B2_BACKUP_BUCKET`, `B2_S3_ENDPOINT`, and
 `B2_REGION`. The endpoint has the form `https://s3.<region>.backblazeb2.com`.
 Do not put production credentials or recovery passphrases in the repository.
 
+For the current deployment, set the variables to:
+
+| Variable | Value |
+| --- | --- |
+| `B2_BACKUP_BUCKET` | `ceh-prod-db-backups-tri-20261207` |
+| `B2_S3_ENDPOINT` | `https://s3.us-east-005.backblazeb2.com` |
+| `B2_REGION` | `us-east-005` |
+
+Map `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD` from
+the production environment file to the corresponding `BACKUP_DB_*` secrets.
+Create `BACKUP_DB_CA_BASE64` from the complete production CA file. On
+PowerShell, use `[Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\path\to\botkeep-ca.pem'))`
+and paste the output only into the GitHub secret editor. Keep the recovery
+passphrase in an offline password manager or recovery file outside the repo.
+
+Enable this workflow on the default branch only after all nine secrets and
+three variables are set. Start one manual run, verify its `head-object` size
+check, then download and restore that uploaded object into a new test database.
+The schedule runs only while the workflow is present on the default branch.
+
 ## Recovery check
 
 Download one `database/ceh-db-*.sql.gz.gpg` object from B2. Decrypt it with the
