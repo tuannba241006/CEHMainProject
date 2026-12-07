@@ -1,0 +1,95 @@
+name: Backup production database
+
+on:
+  schedule:
+    # 02:23 in Vietnam (UTC+7), away from the top of the hour.
+    - cron: '23 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-database-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      DB_HOST: ${{ secrets.BACKUP_DB_HOST }}
+      DB_PORT: ${{ secrets.BACKUP_DB_PORT }}
+      DB_NAME: ${{ secrets.BACKUP_DB_NAME }}
+      DB_USER: ${{ secrets.BACKUP_DB_USER }}
+      MYSQL_PWD: ${{ secrets.BACKUP_DB_PASSWORD }}
+      DB_CA_BASE64: ${{ secrets.BACKUP_DB_CA_BASE64 }}
+      BACKUP_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.B2_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+      B2_BUCKET: ${{ vars.B2_BACKUP_BUCKET }}
+      B2_ENDPOINT: ${{ vars.B2_S3_ENDPOINT }}
+      AWS_DEFAULT_REGION: ${{ vars.B2_REGION }}
+    steps:
+      - name: Check configuration and tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in DB_HOST DB_PORT DB_NAME DB_USER MYSQL_PWD DB_CA_BASE64 BACKUP_PASSPHRASE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY B2_BUCKET B2_ENDPOINT AWS_DEFAULT_REGION; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Missing backup configuration: $name"
+              exit 1
+            fi
+          done
+          command -v aws
+          command -v gpg
+          command -v docker
+
+      - name: Dump, encrypt and verify locally
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/ceh-backup"
+          mkdir -p "$work"
+          trap 'rm -rf "$work"' EXIT
+          printf '%s' "$DB_CA_BASE64" | base64 --decode > "$work/ca.pem"
+          printf '%s' "$BACKUP_PASSPHRASE" > "$work/passphrase"
+          timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
+          name="ceh-db-${timestamp}.sql.gz.gpg"
+          timeout 900 docker run --rm \
+            -e MYSQL_PWD -e DB_HOST -e DB_PORT -e DB_NAME -e DB_USER \
+            --mount "type=bind,source=$work,target=/backup" \
+            mysql:8.4 bash -o pipefail -c '
+              mysqldump --host="$DB_HOST" --port="$DB_PORT" \
+                --user="$DB_USER" --ssl-mode=VERIFY_IDENTITY \
+                --ssl-ca=/backup/ca.pem --single-transaction --quick \
+                --routines --events --triggers --no-tablespaces \
+                --set-gtid-purged=OFF "$DB_NAME" | gzip -1 > /backup/database.sql.gz
+            '
+          test -s "$work/database.sql.gz"
+          gzip --test "$work/database.sql.gz"
+
+          gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-file "$work/passphrase" --symmetric \
+            --cipher-algo AES256 --output "$work/$name" "$work/database.sql.gz"
+          gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-file "$work/passphrase" --decrypt \
+            --output "$work/verify.sql.gz" "$work/$name"
+          cmp "$work/database.sql.gz" "$work/verify.sql.gz"
+          rm -f "$work/database.sql.gz" "$work/verify.sql.gz" "$work/ca.pem" "$work/passphrase"
+
+          key="database/$name"
+          aws --endpoint-url "$B2_ENDPOINT" s3api put-object \
+            --bucket "$B2_BUCKET" --key "$key" --body "$work/$name" \
+            --no-cli-pager > /dev/null
+          remote_size="$(aws --endpoint-url "$B2_ENDPOINT" s3api head-object \
+            --bucket "$B2_BUCKET" --key "$key" \
+            --query ContentLength --output text --no-cli-pager)"
+          local_size="$(stat -c %s "$work/$name")"
+          if [[ "$remote_size" != "$local_size" ]]; then
+            echo "::error::Uploaded backup size does not match local file"
+            exit 1
+          fi
+          echo "Backup uploaded and verified: $key ($local_size bytes)"
+
